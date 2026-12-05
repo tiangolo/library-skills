@@ -4,6 +4,7 @@
 
 ### Internal
 
+* 🔧 Publish coverage reports with Artifact Viewer. PR [#247](https://github.com/tiangolo/library-skills/pull/247) by [@tiangolo](https://github.com/tiangolo).
 * 🔒️ Generate GH actions workflow lockfile and bump Zizmor. PR [#239](https://github.com/tiangolo/library-skills/pull/239) by [@YuriiMotov](https://github.com/YuriiMotov).
 * 👷 Limit the full test matrix to Python 3.15. PR [#238](https://github.com/tiangolo/library-skills/pull/238) by [@tiangolo](https://github.com/tiangolo).
 
