@@ -7,27 +7,29 @@ description: Use Library Skills to discover, install, refresh, repair, check, an
 
 Use this skill when a project might benefit from agent skills bundled by its installed packages, or when existing Library Skills-managed symlinks are stale, broken, orphaned, or need to be checked.
 
-Run commands from the project root.
+Libraries bundle their skills in `.agents/skills`. More details in [Library Skills](https://library-skills.io).
 
-Agents bundle their own skills by including an `.agents/skills` directory. More details in [Library Skills](https://library-skills.io).
+Run `uvx library-skills` or `npx library-skills` from the project root. Append the commands and options shown below to either launcher.
 
 ## First-Time Setup
 
-- Make sure project dependencies are installed first, for example with `uv sync` for Python projects or `npm install` / `bun install` for Node.js projects.
-- Run `uvx library-skills` or `npx library-skills` to discover skills bundled by the installed packages and install selected skills interactively.
-- Use `uvx library-skills --all` or `npx library-skills --all` only when all newly discovered skills should be installed without selecting individual skills.
-- Use `uvx library-skills --tool-skill` or `npx library-skills --tool-skill` to copy this Library Skills tool skill into the project so future agents know how to discover, install, update, repair, and check skills.
+- Install project dependencies first, for example with `uv sync` for Python projects or `npm install` / `bun install` for Node.js projects.
+- Run the launcher without arguments to choose skills interactively and reconcile existing managed symlinks.
+- Use `--all` when you want to install every discovered skill.
+- Use `--tool-skill` to install this tool skill for future agents. Syncing or installing skills refreshes an existing managed copy.
+
+## Choose skills for a task
+
+1. Run `scan --json` to discover available skills. Rerun it after upgrading dependencies. Choose skills whose names and descriptions match the task, then read `SKILL.md` in the directory given by each skill's `path`.
+2. To select all skills offered by a direct dependency, choose entries whose `roots` list contains its package name.
+3. To install your selections in the project, run `install --yes --skill NAME`, repeating `--skill` once per selected name.
 
 ## Commands
 
-- Run `uvx library-skills` or `npx library-skills` to discover package-provided skills, install selected new skills, and reconcile existing managed symlinks.
-- Run `uvx library-skills list` or `npx library-skills list` to inspect discovered and installed skills.
-- Run `uvx library-skills list --json` or `npx library-skills list --json` for machine-readable installed status.
-- Run `uvx library-skills scan --json` or `npx library-skills scan --json` for discovery-only automation.
-- Run `uvx library-skills --check` or `npx library-skills --check` to validate managed skill symlink state without changing files.
-- Run `uvx library-skills --yes` or `npx library-skills --yes` to repair stale managed symlinks and remove orphaned managed symlinks non-interactively.
-- Add `--claude` when `.claude/skills` should also be managed.
-- Add `--skill NAME` to install a specific discovered skill by name.
+- Use `list` to inspect discovered skills or `list --json` for machine-readable discovery and installed status.
+- Use `--check` to check installed symlinks and the managed tool skill for drift.
+- Use `--yes` to repair stale managed symlinks and remove orphaned ones non-interactively.
+- Add `--claude` to manage `.claude/skills` as well.
 
 ## Safety
 

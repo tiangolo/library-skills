@@ -3,9 +3,11 @@ import {
   existsSync,
   lstatSync,
   mkdirSync,
+  mkdtempSync,
   readdirSync,
   readFileSync,
   readlinkSync,
+  renameSync,
   rmSync,
   statSync,
   symlinkSync,
@@ -176,8 +178,9 @@ export function inspectToolSkill(targetDir: string, template: string): ToolSkill
   if (!existsSync(skillMd)) {
     return { target, path: dest, status: "tool skill: stale" };
   }
+  const installed = readFileSync(skillMd, "utf-8");
   const status =
-    readFileSync(skillMd, "utf-8") === template
+    installed.replaceAll("\r\n", "\n") === template.replaceAll("\r\n", "\n")
       ? "tool skill: up to date"
       : "tool skill: stale";
   return { target, path: dest, status };
@@ -201,20 +204,17 @@ export function installToolSkill({
   }
 
   const dest = join(targetDir, TOOL_SKILL_NAME);
-  if (existsSync(dest)) {
-    rmSync(dest, { recursive: true, force: true });
-  }
   mkdirSync(dest, { recursive: true });
-  writeFileSync(join(dest, "SKILL.md"), template, "utf-8");
-  writeFileSync(
-    join(dest, TOOL_SKILL_MARKER),
-    `${JSON.stringify(
-      { kind: TOOL_SKILL_KIND, version },
-      null,
-      2,
-    )}\n`,
-    "utf-8",
-  );
+  const staged = mkdtempSync(join(dest, ".library-skills-"));
+  try {
+    writeFileSync(join(staged, "SKILL.md"), template, "utf-8");
+    const marker = { kind: TOOL_SKILL_KIND, version };
+    writeFileSync(join(staged, TOOL_SKILL_MARKER), JSON.stringify(marker, null, 2) + "\n", "utf-8");
+    renameSync(join(staged, TOOL_SKILL_MARKER), join(dest, TOOL_SKILL_MARKER));
+    renameSync(join(staged, "SKILL.md"), join(dest, "SKILL.md"));
+  } finally {
+    rmSync(staged, { recursive: true, force: true });
+  }
   return dest;
 }
 

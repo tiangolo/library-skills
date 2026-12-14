@@ -1,15 +1,15 @@
 #!/usr/bin/env node
 
-import checkbox from "@inquirer/checkbox";
+import checkbox, { Separator } from "@inquirer/checkbox";
 import { Command } from "commander";
 import { realpathSync, readFileSync, statSync } from "node:fs";
-import { isAbsolute, relative, resolve } from "node:path";
+import { isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
-	getNodeWorkspaceTopLevelDeps,
-	getTopLevelDeps,
-	getWorkspaceTopLevelDeps,
+	getNodeTopLevelDepsFromFiles,
+	getPythonTopLevelDepsFromFiles,
 } from "./deps.js";
+import { PackageTree } from "./includes.js";
 import {
 	getAllTargetDirs,
 	getDefaultInstallTargetDirs,
@@ -34,10 +34,8 @@ import {
 	getSitePackagesDir,
 } from "./python-env.js";
 import {
-	normalizePackageName,
 	scanNodePackages,
 	scanPythonDistributions,
-	type ScanResult,
 	type Skill,
 } from "./scanner.js";
 import * as output from "./output.js";
@@ -140,81 +138,57 @@ function getProjectContext(cwd = process.cwd()): ProjectContext {
 	};
 }
 
-function scanContext(context: ProjectContext): ScanResult {
-	const result: ScanResult = {
-		skills: [],
-		warnings: [],
-		environmentPath: context.targetEnvironment ?? undefined,
-	};
+interface ProjectScan {
+	skills: Skill[];
+	candidates: Skill[];
+	tree: PackageTree;
+	warnings: string[];
+}
+
+function scanContext(context: ProjectContext, includeAll = false): ProjectScan {
+	const inWorkspace = context.workspace !== null || context.nodeWorkspace !== null;
+	const pythonDeps = getPythonTopLevelDepsFromFiles(
+		inWorkspace ? context.workspaceDependencyFiles : [join(context.projectRoot, "pyproject.toml")],
+	);
+	const nodeDeps = getNodeTopLevelDepsFromFiles(
+		inWorkspace ? context.nodeWorkspaceDependencyFiles : [join(context.projectRoot, "package.json")],
+		false,
+	);
+	const tree = new PackageTree();
+	const skills: Skill[] = [];
+	const warnings: string[] = [];
 	if (context.sitePackagesDir !== null) {
-		const pythonResult = scanPythonDistributions(context.sitePackagesDir);
-		result.skills.push(...pythonResult.skills);
-		result.warnings.push(...pythonResult.warnings);
+		const python = scanPythonDistributions(context.sitePackagesDir);
+		tree.resolve(python, pythonDeps, "python");
+		skills.push(...python.skills);
+		warnings.push(...python.warnings);
 	}
 	if (context.workspace?.currentMember) {
 		const memberVenv = `${context.workspace.currentMember}/.venv`;
 		if (exists(memberVenv)) {
-			result.warnings.push(
+			warnings.push(
 				`Ignoring member-local .venv in uv workspace: ${memberVenv}`,
 			);
 		}
 	}
 	if (context.nodeModulesDir !== null) {
-		const nodeResult = scanNodePackages(context.nodeModulesDir);
-		result.skills.push(...nodeResult.skills);
-		result.warnings.push(...nodeResult.warnings);
+		const node = scanNodePackages(context.nodeModulesDir);
+		tree.resolve(node, nodeDeps, "npm");
+		skills.push(...node.skills);
+		warnings.push(...node.warnings);
 	}
 	if (context.sitePackagesDir === null && context.nodeModulesDir === null) {
-		result.warnings.push(
+		warnings.push(
 			"No target Python environment with site-packages or node_modules was " +
 				"found. Run from a project root after installing dependencies, for " +
 				"example with 'uv sync' for Python or 'npm install' for Node.js.",
 		);
 	}
-	return result;
-}
-
-function topLevelSkills({
-	context,
-	skills,
-	includeAll,
-}: {
-	context: ProjectContext;
-	skills: Skill[];
-	includeAll: boolean;
-}): Skill[] {
-	if (includeAll) {
-		return skills;
-	}
-	const topLevelDeps = getTopLevelDeps(context.projectRoot);
-	const workspaceTopLevelDeps = getWorkspaceTopLevelDepsForContext(context);
-	const selectedTopLevelDeps =
-		context.workspace === null && context.nodeWorkspace === null
-			? topLevelDeps
-			: workspaceTopLevelDeps;
-	if (selectedTopLevelDeps === null) {
-		return skills;
-	}
-	return skills.filter((skill) =>
-		selectedTopLevelDeps.has(normalizePackageName(skill.packageName)),
-	);
-}
-
-function getWorkspaceTopLevelDepsForContext(
-	context: ProjectContext,
-): Set<string> | null {
-	const dependencySets = [
-		context.workspace === null
-			? null
-			: getWorkspaceTopLevelDeps(context.workspaceDependencyFiles),
-		context.nodeWorkspace === null
-			? null
-			: getNodeWorkspaceTopLevelDeps(context.nodeWorkspaceDependencyFiles),
-	].filter((deps): deps is Set<string> => deps !== null);
-	if (dependencySets.length === 0) {
-		return null;
-	}
-	return new Set(dependencySets.flatMap((deps) => [...deps]));
+	const unique = tree.uniqueSkills(skills);
+	const candidates = includeAll || (pythonDeps === null && nodeDeps === null)
+		? unique
+		: unique.filter((skill) => tree.roots(skill).size > 0);
+	return { skills: unique, candidates, tree, warnings };
 }
 
 function printWarnings(warnings: string[]): void {
@@ -301,7 +275,16 @@ function printContext(context: ProjectContext): void {
 	output.printTable(["Field", "Value"], rows);
 }
 
-function printSkills(skills: Skill[]): void {
+function printSkills(skills: Skill[], tree: PackageTree): void {
+	if (tree.hasIncludes) {
+		let printed = false;
+		for (const { depth, label, skill } of tree.rows(skills, true)) {
+			const details = skill ? "  " + skill.packageVersion + "  " + skill.description : "";
+			output.printMessage("  ".repeat(depth) + label + details);
+			printed = true;
+		}
+		if (printed) return;
+	}
 	if (skills.length === 0) {
 		output.printMessage("No skills found in installed packages.");
 		return;
@@ -317,32 +300,26 @@ function printSkills(skills: Skill[]): void {
 	);
 }
 
-function scanJsonPayload({
-	context,
-	skills,
-	result,
-}: {
-	context: ProjectContext;
-	skills: Skill[];
-	result: ScanResult;
-}): Record<string, unknown> {
+function scanJsonPayload(context: ProjectContext, result: ProjectScan): Record<string, unknown> {
 	return {
-			project_root: context.projectRoot,
-			workspace_root: context.workspace?.root ?? context.nodeWorkspace?.root ?? "",
-			workspace_member:
-				context.workspace?.currentMember ??
-				context.nodeWorkspace?.currentMember ??
-				"",
+		project_root: context.projectRoot,
+		workspace_root: context.workspace?.root ?? context.nodeWorkspace?.root ?? "",
+		workspace_member:
+			context.workspace?.currentMember ??
+			context.nodeWorkspace?.currentMember ??
+			"",
 		dependency_files: context.dependencyFiles,
 		target_environment: context.targetEnvironment ?? "",
 		node_modules: context.nodeModulesDir ?? "",
-		skills: skills.map((skill) => ({
+		skills: result.candidates.map((skill) => ({
 			name: skill.name,
 			description: skill.description,
 			package: skill.packageName,
+			roots: [...result.tree.roots(skill)].sort(),
 			version: skill.packageVersion,
 			path: skill.skillDir,
 		})),
+		missing_includes: result.tree.missingIncludes(),
 		warnings: result.warnings,
 	};
 }
@@ -359,30 +336,15 @@ function findCollisions(skills: Skill[]): Set<string> {
 	);
 }
 
-function deduplicateSkills(skills: Skill[]): Skill[] {
-	const seen = new Set<string>();
-	const unique: Skill[] = [];
-	for (const skill of skills) {
-		const key = resolve(skill.skillDir);
-		if (seen.has(key)) {
-			continue;
-		}
-		seen.add(key);
-		unique.push(skill);
-	}
-	return unique;
-}
-
 function filterInstallableSkills({
 	skills,
 	selectedNames,
-	includeAll,
+	collisions,
 }: {
 	skills: Skill[];
 	selectedNames: string[];
-	includeAll: boolean;
+	collisions: Set<string>;
 }): Skill[] {
-	const collisions = findCollisions(skills);
 	if (collisions.size > 0) {
 		output.printWarning(
 			`Skipping colliding skill names: ${[...collisions].sort().join(", ")}`,
@@ -394,7 +356,7 @@ function filterInstallableSkills({
 		const selected = new Set(selectedNames);
 		return installable.filter((skill) => selected.has(skill.name));
 	}
-	return includeAll ? installable : [];
+	return installable;
 }
 
 function installedStatuses({
@@ -517,14 +479,14 @@ function printInstalledSkillsTable(
 	printStatusTable(installed, projectRoot);
 }
 
-async function selectSkillsInteractive(skills: Skill[]): Promise<Skill[]> {
+async function selectSkillsInteractive(skills: Skill[], tree: PackageTree): Promise<Skill[]> {
 	printActionHeader("install");
 	return checkbox<Skill>({
 		message: "Select skills to install (press Space to select, Enter to confirm):",
-		choices: skills.map((skill) => ({
-			name: `${skill.name} (${skill.packageName})`,
-			value: skill,
-		})),
+		choices: [...tree.rows(skills)].map(({ depth, label, skill }) => {
+			const name = "  ".repeat(depth) + label;
+			return skill ? { name, short: label, value: skill } : new Separator(name);
+		}),
 	});
 }
 
@@ -757,20 +719,35 @@ function getToolSkillVersion(): string {
 	return typeof packageJson.version === "string" ? packageJson.version : "0.0.0";
 }
 
-function syncToolSkill({
+async function syncToolSkill({
 	targets,
 	projectRoot,
-	check,
-	explicit,
+	requested,
+	check = false,
+	interactive = false,
 }: {
 	targets: InstallTarget[];
 	projectRoot: string;
-	check: boolean;
-	explicit: boolean;
-}): { changedCount: number; failed: boolean } {
+	requested?: boolean;
+	check?: boolean;
+	interactive?: boolean;
+}): Promise<{ changedCount: number; failed: boolean }> {
+	if (requested === false) return { changedCount: 0, failed: false };
 	const template = getToolSkillTemplate();
-	const version = getToolSkillVersion();
-	const statuses = targets.map((target) => inspectToolSkill(target.path, template));
+	const inspectTargets = requested ? targets : getAllTargetDirs(projectRoot);
+	let statuses = inspectTargets.map((target) => inspectToolSkill(target.path, template));
+	if (requested === undefined) {
+		const missing = statuses.filter((status) =>
+			status.status === "tool skill: missing" &&
+			targets.some((target) => target.path === status.target.path),
+		);
+		statuses = statuses.filter((status) => status.status === "tool skill: stale");
+		if (interactive && missing.length > 0 && (await selectToolSkillInteractive())) {
+			statuses.push(...missing);
+		}
+	}
+	if (!statuses.length) return { changedCount: 0, failed: false };
+	output.printLine();
 	printToolSkillStatusTable(statuses, projectRoot);
 
 	const drift = statuses.filter(
@@ -787,12 +764,12 @@ function syncToolSkill({
 			installToolSkill({
 				targetDir: status.target.path,
 				template,
-				version,
+				version: getToolSkillVersion(),
 			});
 		} catch (error) {
 			if (error instanceof ToolSkillError) {
 				output.printSkipped("tool skill", error.message);
-				failed ||= explicit;
+				failed = true;
 				continue;
 			}
 			/* v8 ignore next -- defensive rethrow for unexpected installer failures. */
@@ -809,16 +786,10 @@ function syncToolSkill({
 	return { changedCount, failed };
 }
 
-function toolSkillIsMissing(targets: InstallTarget[]): boolean {
-	return targets.some(
-		(target) => inspectToolSkill(target.path, getToolSkillTemplate()).status ===
-			"tool skill: missing",
-	);
-}
-
 async function sync(options: GlobalOptions): Promise<void> {
 	const context = getProjectContext();
-	const result = scanContext(context);
+	const selectedNames = options.skill ?? [];
+	const result = scanContext(context, options.all || selectedNames.length > 0);
 	let targets = syncTargetDirs({
 		projectRoot: context.projectRoot,
 		includeClaude: options.claude,
@@ -833,13 +804,8 @@ async function sync(options: GlobalOptions): Promise<void> {
 		output.printLine();
 	}
 
-	const selectedNames = options.skill ?? [];
 	const collisions = findCollisions(result.skills);
-	const candidateSkills = topLevelSkills({
-		context,
-		skills: result.skills,
-		includeAll: Boolean(options.all) || selectedNames.length > 0,
-	});
+	const candidateSkills = result.candidates;
 	const candidateSkillNames = new Set(
 		candidateSkills.map((skill) => skill.name),
 	);
@@ -862,23 +828,13 @@ async function sync(options: GlobalOptions): Promise<void> {
 		["broken", "outdated", "name mismatch", "orphaned"].includes(status.status),
 	);
 	if (options.check) {
-		if (options.toolSkill) {
-			output.printLine();
-			const toolResult = syncToolSkill({
-				targets: getTargetDirs(context.projectRoot, {
-					includeClaude: options.claude,
-				}),
-				projectRoot: context.projectRoot,
-				check: true,
-				explicit: true,
-			});
-			if (toolResult.failed) {
-				process.exitCode = 1;
-			}
-		}
-		if (drift.length > 0 || collisions.size > 0) {
-			process.exitCode = 1;
-		}
+		const { failed } = await syncToolSkill({
+			targets: getTargetDirs(context.projectRoot, { includeClaude: options.claude }),
+			projectRoot: context.projectRoot,
+			requested: options.toolSkill,
+			check: true,
+		});
+		if (failed || drift.length > 0 || collisions.size > 0) process.exitCode = 1;
 		return;
 	}
 
@@ -888,7 +844,7 @@ async function sync(options: GlobalOptions): Promise<void> {
 		output.printTitle("attention");
 		output.printWarning("Some installed skills need attention.");
 		output.printMessage("Select the skills to install, repair, or remove.");
-		output.printHint("Only managed symlinks will be changed.");
+		output.printHint("Repairs and removals apply to managed symlinks.");
 	}
 	const selectedRepairs = options.yes
 		? repairable
@@ -905,11 +861,12 @@ async function sync(options: GlobalOptions): Promise<void> {
 		removeSelected({ statuses: selectedRemovals, projectRoot: context.projectRoot });
 	}
 
-	let selected = filterInstallableSkills({
+	const installable = filterInstallableSkills({
 		skills: candidateSkills,
 		selectedNames,
-		includeAll: Boolean(options.all),
+		collisions,
 	});
+	let selected = options.all || selectedNames.length ? installable : [];
 	if (
 		selected.length === 0 &&
 		!options.yes &&
@@ -921,12 +878,10 @@ async function sync(options: GlobalOptions): Promise<void> {
 			.filter((status) => status.status === "new" && status.skill !== null)
 			.map((status) => status.skill as Skill);
 		if (newSkills.length > 0) {
-			selected = await selectSkillsInteractive(deduplicateSkills(newSkills));
+			selected = await selectSkillsInteractive(result.tree.uniqueSkills(newSkills), result.tree);
 		}
 	}
 
-	let toolSkillChanges = 0;
-	let toolSkillFailed = false;
 	if (selected.length > 0) {
 		targets = await selectInstallTargets({
 			projectRoot: context.projectRoot,
@@ -935,46 +890,25 @@ async function sync(options: GlobalOptions): Promise<void> {
 		});
 		if (targets.length === 0) {
 			output.printMessage("No installation targets selected.");
-			return;
+		} else {
+			output.printLine();
+			const installedCount = installSelected({
+				skills: selected,
+				targets,
+				projectRoot: context.projectRoot,
+				copy: options.copy,
+			});
+			output.printLine();
+			output.printSummary({ "installed skill targets": installedCount });
 		}
-		output.printLine();
-		const installedCount = installSelected({
-			skills: selected,
-			targets,
-			projectRoot: context.projectRoot,
-			copy: options.copy,
-		});
-		output.printLine();
-		output.printSummary({ "installed skill targets": installedCount });
 	}
-	if (options.toolSkill === true) {
-		output.printLine();
-		const toolResult = syncToolSkill({
-			targets,
-			projectRoot: context.projectRoot,
-			check: false,
-			explicit: true,
-		});
-		toolSkillChanges = toolResult.changedCount;
-		if (toolResult.failed) {
-			toolSkillFailed = true;
-			process.exitCode = 1;
-		}
-	} else if (
-		options.toolSkill === undefined &&
-		!options.yes &&
-		toolSkillIsMissing(targets) &&
-		(await selectToolSkillInteractive())
-	) {
-		output.printLine();
-		const toolResult = syncToolSkill({
-			targets,
-			projectRoot: context.projectRoot,
-			check: false,
-			explicit: false,
-		});
-		toolSkillChanges = toolResult.changedCount;
-	}
+	const { changedCount: toolSkillChanges, failed: toolSkillFailed } = await syncToolSkill({
+		targets,
+		projectRoot: context.projectRoot,
+		requested: options.toolSkill,
+		interactive: !options.yes,
+	});
+	if (toolSkillFailed) process.exitCode = 1;
 	if (
 		selectedRepairs.length === 0 &&
 		selectedRemovals.length === 0 &&
@@ -988,16 +922,9 @@ async function sync(options: GlobalOptions): Promise<void> {
 
 function scanCommand(options: ScanOptions): void {
 	const context = getProjectContext();
-	const result = scanContext(context);
-	const skills = topLevelSkills({
-		context,
-		skills: result.skills,
-		includeAll: Boolean(options.all),
-	});
+	const result = scanContext(context, options.all);
 	if (options.json) {
-		console.log(
-			JSON.stringify(scanJsonPayload({ context, skills, result }), null, 2),
-		);
+		console.log(JSON.stringify(scanJsonPayload(context, result), null, 2));
 		return;
 	}
 
@@ -1007,24 +934,19 @@ function scanCommand(options: ScanOptions): void {
 	if (result.warnings.length > 0) {
 		output.printLine();
 	}
-	printSkills(skills);
+	printSkills(result.candidates, result.tree);
 }
 
 function listCommand(options: ListOptions): void {
 	const context = getProjectContext();
-	const result = scanContext(context);
-	const skills = topLevelSkills({
-		context,
-		skills: result.skills,
-		includeAll: Boolean(options.all),
-	});
+	const result = scanContext(context, options.all);
 	const targets = getExistingTargetDirs(context.projectRoot, {
 		includeClaude: options.claude,
 	});
 	const statuses = installedStatuses({ targets, skills: result.skills });
 
 	if (options.json) {
-		const payload = scanJsonPayload({ context, skills, result });
+		const payload = scanJsonPayload(context, result);
 		console.log(
 			JSON.stringify(
 				{
@@ -1050,28 +972,23 @@ function listCommand(options: ListOptions): void {
 	if (options.installed) {
 		printInstalledSkillsTable(statuses, context.projectRoot);
 	} else {
-		printSkills(skills);
+		printSkills(result.candidates, result.tree);
 	}
 }
 
-async function installCommand(options: InstallOptions): Promise<void> {
+async function installCommand(options: InstallOptions, toolSkill?: boolean): Promise<void> {
 	const context = getProjectContext();
-	const result = scanContext(context);
 	const selectedNames = options.skill ?? [];
-	const skills = topLevelSkills({
-		context,
-		skills: result.skills,
-		includeAll: Boolean(options.all) || selectedNames.length > 0,
-	});
-
+	const result = scanContext(context, options.all || selectedNames.length > 0);
 	printWarnings(result.warnings);
-	let selected = filterInstallableSkills({
-		skills,
+	const skills = filterInstallableSkills({
+		skills: result.candidates,
 		selectedNames,
-		includeAll: Boolean(options.all),
+		collisions: findCollisions(result.skills),
 	});
-	if (selected.length === 0 && !options.yes) {
-		selected = await selectSkillsInteractive(skills);
+	let selected = selectedNames.length || options.all ? skills : [];
+	if (skills.length && !selectedNames.length && !options.all && !options.yes) {
+		selected = await selectSkillsInteractive(skills, result.tree);
 	}
 
 	if (selected.length === 0) {
@@ -1097,6 +1014,8 @@ async function installCommand(options: InstallOptions): Promise<void> {
 	});
 	output.printLine();
 	output.printSummary({ "installed skill targets": installedCount });
+	const { failed } = await syncToolSkill({ targets, projectRoot: context.projectRoot, requested: toolSkill });
+	if (failed) process.exitCode = 1;
 }
 
 async function removeCommand(
@@ -1200,7 +1119,7 @@ export function createProgram(): Command {
 		)
 		.option("--copy", "Copy files instead of creating symlinks")
 		.action(async (options: InstallOptions) => {
-			await installCommand(options);
+			await installCommand(options, program.opts<GlobalOptions>().toolSkill);
 		});
 
 	program
@@ -1273,7 +1192,6 @@ export const testing = {
 	syncToolSkill,
 	syncTargetDirs,
 	sync,
-	topLevelSkills,
 	displayPath,
 	targetPromptName,
 	targetShortName,
