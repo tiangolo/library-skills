@@ -2,6 +2,10 @@
 
 ## Latest Changes
 
+### Features
+
+* ✨ Add recursive package includes for library skills. PR [#250](https://github.com/tiangolo/library-skills/pull/250) by [@tiangolo](https://github.com/tiangolo).
+
 ### Internal
 
 * ⬆️ Bump ty to 1.1.0 and resolve typing issue. PR [#248](https://github.com/tiangolo/library-skills/pull/248) by [@YuriiMotov](https://github.com/YuriiMotov).
