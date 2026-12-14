@@ -12,7 +12,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import checkbox from "@inquirer/checkbox";
+import checkbox, { Separator } from "@inquirer/checkbox";
 import { pathToFileURL } from "node:url";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { createProgram, main, testing as cliTesting } from "../src/cli.js";
@@ -58,7 +58,8 @@ import {
   type Skill,
 } from "../src/scanner.js";
 
-vi.mock("@inquirer/checkbox", () => ({
+vi.mock("@inquirer/checkbox", async (importOriginal) => ({
+  ...await importOriginal<typeof import("@inquirer/checkbox")>(),
   default: vi.fn(),
 }));
 
@@ -246,10 +247,10 @@ test("reports invalid Node package and skill metadata", () => {
   expect(scannerTesting.iterNodePackageRoots(nodeModules)).not.toContain(
     join(nodeModules, ".vite-temp"),
   );
-  expect(scannerTesting.findNodeSkillMarkdownFiles(join(nodeModules, "missing"))).toEqual(
+  expect(scannerTesting.findSkillMarkdownFiles(join(nodeModules, "missing", ".agents"))).toEqual(
     [],
   );
-  expect(scannerTesting.findNodeSkillMarkdownFiles(join(nodeModules, "empty-pkg"))).toEqual(
+  expect(scannerTesting.findSkillMarkdownFiles(join(nodeModules, "empty-pkg", ".agents"))).toEqual(
     [],
   );
 });
@@ -536,8 +537,7 @@ test("scanner handles editable direct_url edge cases", () => {
   const result = scanPythonDistributions(sitePackages);
   expect(result.skills.map((skill) => skill.name)).toEqual(["editable"]);
   expect(result.warnings).toEqual([expect.stringContaining("must match parent directory")]);
-  expect(scannerTesting.findSkillMarkdownFiles(join(sourceRoot, "missing"))).toEqual([]);
-  expect(scannerTesting.isSkillMarkdownPath(sourceRoot, sourceRoot)).toBe(false);
+  expect(scannerTesting.editableAgentsDirs(join(sourceRoot, "missing"), sitePackages)).toEqual([]);
   expect(scannerTesting.realpathOrResolve(join(sourceRoot, "missing"))).toBe(
     join(sourceRoot, "missing"),
   );
@@ -605,6 +605,7 @@ test("combines Python and Node project dependency names", () => {
     JSON.stringify({ dependencies: { node_pkg: "^1.0.0" } }),
   );
 
+  expect(getTopLevelDeps(tempDir())).toBeNull();
   expect(getTopLevelDeps(project)).toEqual(new Set(["python-pkg", "node-pkg"]));
 });
 
@@ -1607,14 +1608,14 @@ test("CLI helpers filter skills and classify installed statuses", () => {
     cliTesting.filterInstallableSkills({
       skills: [up, makeSkill({ name: "up", skillDir: real.skillDir })],
       selectedNames: [],
-      includeAll: true,
+      collisions: new Set(["up"]),
     }),
   ).toEqual([]);
   expect(
     cliTesting.filterInstallableSkills({
       skills: [up, real],
       selectedNames: ["real"],
-      includeAll: false,
+      collisions: new Set(),
     }),
   ).toEqual([real]);
   expect(cliTesting.findCollisions([up, real, makeSkill({ name: "up", skillDir: up.skillDir })])).toEqual(
@@ -1910,7 +1911,7 @@ test("CLI interactive install can choose Claude targets", async () => {
   const { log } = mockConsole();
 
   vi.mocked(checkbox)
-    .mockImplementationOnce(async (prompt) => [prompt.choices[0].value])
+    .mockImplementationOnce(async (prompt) => [prompt.choices[1].value])
     .mockImplementationOnce(async (prompt) => {
       expect(prompt.choices.map((choice) => choice.name)).toEqual([
         "Agents (.agents/skills)",
@@ -1931,7 +1932,7 @@ test("CLI interactive install can choose Claude targets", async () => {
   const both = writeProjectWithTopLevelAndTransitiveSkills();
   process.chdir(both);
   vi.mocked(checkbox)
-    .mockImplementationOnce(async (prompt) => [prompt.choices[0].value])
+    .mockImplementationOnce(async (prompt) => [prompt.choices[1].value])
     .mockImplementationOnce(async (prompt) => prompt.choices.map((choice) => choice.value));
   await createProgram().parseAsync(["node", "library-skills", "install"]);
 
@@ -2098,7 +2099,7 @@ test("CLI sync covers check mode, interactive installs, and automatic drift reco
   });
   process.chdir(interactive);
   vi.mocked(checkbox)
-    .mockImplementationOnce(async (prompt) => [prompt.choices[0].value])
+    .mockImplementationOnce(async (prompt) => [prompt.choices[1].value])
     .mockImplementationOnce(async (prompt) => [prompt.choices[0].value]);
   await cliTesting.sync({ toolSkill: false });
   expect(lstatSync(join(interactive, ".agents", "skills", "interactive-skill")).isSymbolicLink()).toBe(
@@ -2138,6 +2139,80 @@ test("CLI sync manages the copied tool skill explicitly", async () => {
   rmSync(installed, { recursive: true, force: true });
   await cliTesting.sync({ toolSkill: false, yes: true });
   expect(existsSync(installed)).toBe(false);
+});
+
+test("CLI check and sync preserve the managed tool skill's line endings", async () => {
+  const project = tempDir();
+  writeFileSync(join(project, "package.json"), "{}");
+  process.chdir(project);
+  mockConsole();
+  const managed = installTestToolSkill(join(project, ".agents", "skills"));
+  const skillMd = join(managed, "SKILL.md");
+
+  for (const ending of ["\n", "\r\n"]) {
+    const installed = getToolSkillTemplate().replace(/\r?\n/g, ending);
+    writeFileSync(skillMd, installed);
+
+    await main(["node", "library-skills", "--check"]);
+    expect(process.exitCode).toBeUndefined();
+    await main(["node", "library-skills", "--yes"]);
+    expect(readFileSync(skillMd, "utf8")).toBe(installed);
+  }
+});
+
+test("stale tool skills refresh without prompting", async () => {
+  const project = tempDir();
+  writeFileSync(join(project, "package.json"), "{}");
+  process.chdir(project);
+  const { log } = mockConsole();
+  const managed = installTestToolSkill(join(project, ".claude", "skills"));
+  const instructions = join(managed, "SKILL.md");
+  writeFileSync(instructions, "old instructions");
+  writeFileSync(join(managed, "notes.txt"), "local notes");
+
+  await main(["node", "library-skills", "--check"]);
+  expect(process.exitCode).toBe(1);
+  process.exitCode = undefined;
+  await main(["node", "library-skills", "--no-tool-skill", "--yes"]);
+  expect(readFileSync(instructions, "utf8")).toBe("old instructions");
+
+  await main(["node", "library-skills", "--yes"]);
+  expect(readFileSync(instructions, "utf8")).toBe(getToolSkillTemplate());
+  expect(readFileSync(join(managed, "notes.txt"), "utf8")).toBe("local notes");
+  expect(existsSync(join(project, ".agents", "skills", TOOL_SKILL_NAME))).toBe(false);
+  await main(["node", "library-skills", "--check"]);
+  expect(process.exitCode).toBeUndefined();
+  await main(["node", "library-skills", "--yes"]);
+  expect(log).toHaveBeenCalledWith("No changes needed.");
+
+  rmSync(instructions);
+  await main(["node", "library-skills"]);
+  expect(readFileSync(instructions, "utf8")).toBe(getToolSkillTemplate());
+  expect(checkbox).not.toHaveBeenCalled();
+});
+
+test("agent install refreshes an existing tool skill", async () => {
+  const project = writeProjectWithTopLevelAndTransitiveSkills();
+  process.chdir(project);
+  mockConsole();
+  const managed = installTestToolSkill(join(project, ".claude", "skills"));
+  const instructions = join(managed, "SKILL.md");
+  writeFileSync(instructions, "old instructions");
+  const args = ["install", "--yes", "--skill", "top-skill"];
+
+  await main(["node", "library-skills", "--no-tool-skill", ...args]);
+  expect(readFileSync(instructions, "utf8")).toBe("old instructions");
+  await main(["node", "library-skills", ...args]);
+  expect(readFileSync(instructions, "utf8")).toBe(getToolSkillTemplate());
+  expect(lstatSync(join(project, ".agents", "skills", "top-skill")).isSymbolicLink()).toBe(true);
+  const blocked = join(project, ".agents", "skills", TOOL_SKILL_NAME);
+  expect(existsSync(blocked)).toBe(false);
+  mkdirSync(blocked);
+  writeFileSync(join(blocked, "SKILL.md"), "mine");
+  await main(["node", "library-skills", "--tool-skill", ...args]);
+  expect(process.exitCode).toBe(1);
+  process.exitCode = undefined;
+  expect(readFileSync(join(blocked, "SKILL.md"), "utf8")).toBe("mine");
 });
 
 test("CLI sync prompts for missing tool skill without new skills", async () => {
@@ -2218,10 +2293,9 @@ test("CLI sync deduplicates new skills across selected targets", async () => {
 
   vi.mocked(checkbox)
     .mockImplementationOnce(async (prompt) => {
-      expect(prompt.choices.map((choice) => choice.name)).toEqual([
-        "top-skill (top-level-pkg)",
-      ]);
-      return [prompt.choices[0].value];
+      expect(prompt.choices[0]).toEqual(new Separator("top-level-pkg"));
+      expect(prompt.choices.slice(1).map((choice) => choice.name)).toEqual(["  top-skill"]);
+      return [prompt.choices[1].value];
     })
     .mockImplementationOnce(async (prompt) => prompt.choices.map((choice) => choice.value));
 
@@ -2229,6 +2303,206 @@ test("CLI sync deduplicates new skills across selected targets", async () => {
 
   expect(lstatSync(join(project, ".agents", "skills", "top-skill")).isSymbolicLink()).toBe(true);
   expect(lstatSync(join(project, ".claude", "skills", "top-skill")).isSymbolicLink()).toBe(true);
+});
+
+
+test("npm includes use top-level installations, shortest paths, and every reaching root", async () => {
+  const project = tempDir();
+  const modules = join(project, "node_modules");
+  writeFileSync(join(project, "package.json"), JSON.stringify({ dependencies: { first: "*", second: "*" } }));
+
+  function includes(name: string, names: string[]) {
+    const dir = join(modules, name);
+    mkdirSync(join(dir, ".agents"), { recursive: true });
+    writeFileSync(join(dir, "package.json"), JSON.stringify({ name, version: "2.0.0" }));
+    writeFileSync(join(dir, ".agents/library-skills.json"), JSON.stringify({ include: names, future: true }));
+  }
+  includes("first", ["z", "first", "short", "missing"]);
+  includes("second", ["a"]);
+  includes("z", ["@scope/shared", "missing"]);
+  includes("a", [" @scope/shared ", "short", "@scope/shared"]);
+  includes("@scope/shared", ["leaf", "first"]);
+  includes("short", ["leaf"]);
+  writeNodePackageSkill({ nodeModules: modules, packageName: "leaf", skillName: "leaf-skill", version: "2.0.0" });
+  writeSkill(join(modules, "leaf/.agents/skills/another"), "another", "Another skill.");
+  writeSkill(join(modules, "@scope/shared/.agents/skills/shared"), "shared", "Shared skill.");
+  writeNodePackageSkill({ nodeModules: modules, packageName: "unrelated", skillName: "unrelated" });
+  for (const name of ["leaf", "missing"]) {
+    writeNodePackageSkill({ nodeModules: join(modules, "z/node_modules"), packageName: name, skillName: "private-version" });
+  }
+
+  process.chdir(project);
+  const { log } = mockConsole();
+  await main(["node", "library-skills", "scan", "--json"]);
+  const scan = JSON.parse(String(log.mock.lastCall?.[0]));
+  expect(scan.skills.map((skill: Skill) => skill.name)).toEqual(["shared", "another", "leaf-skill"]);
+  for (const skill of scan.skills) {
+    expect(skill.roots).toEqual(["first", "second"]);
+    expect(skill.version).toBe("2.0.0");
+  }
+  expect(scan.missing_includes).toEqual([{ package: "missing", ecosystem: "npm", included_by: ["first", "z"] }]);
+  expect(scan.warnings).toEqual([]);
+
+  await main(["node", "library-skills", "list", "--json", "--all"]);
+  const all = JSON.parse(String(log.mock.lastCall?.[0]));
+  expect(all.skills).toEqual([...scan.skills, expect.objectContaining({ name: "unrelated", roots: [] })]);
+  expect(all.missing_includes).toEqual(scan.missing_includes);
+
+  log.mockClear();
+  await main(["node", "library-skills", "list"]);
+  const lines = [
+    "first (included by @scope/shared, first)",
+    "  missing (not installed) (also included by z)",
+    "  short (also included by a)",
+    "    leaf (also included by @scope/shared)",
+    "      another  2.0.0  Another skill.",
+    "      leaf-skill  2.0.0  leaf-skill description.",
+    "second",
+    "  a",
+    "    @scope/shared (also included by z)",
+    "      shared  2.0.0  Shared skill.",
+  ];
+  expect(log.mock.calls.map(([line]) => line)).toEqual(lines);
+
+  vi.mocked(checkbox<Skill>).mockImplementationOnce(async ({ choices }) => {
+    const headings = choices.filter(Separator.isSeparator).map((choice) => choice.separator);
+    expect(headings).toContain("    @scope/shared (also included by z)");
+    expect(headings).not.toContainEqual(expect.stringContaining("missing"));
+
+    const skills = choices.flatMap((choice) => "value" in choice ? [choice.value] : []);
+    expect(skills.map((skill) => skill.name)).toEqual(["another", "leaf-skill", "shared"]);
+    return skills.filter((skill) => skill.name === "leaf-skill");
+  });
+  await main(["node", "library-skills", "install", "--claude"]);
+  const target = join(project, ".agents/skills");
+  expect(readlinkSync(join(target, "leaf-skill"))).toContain("node_modules/leaf/.agents/skills/leaf-skill");
+  expect(existsSync(join(target, "another"))).toBe(false);
+  await main(["node", "library-skills", "install", "--yes", "--skill", "shared", "--skill", "another"]);
+  expect(existsSync(join(target, "shared/SKILL.md"))).toBe(true);
+  expect(existsSync(join(target, "another/SKILL.md"))).toBe(true);
+});
+
+test("npm aliases use the top-level install name", async () => {
+  const project = tempDir();
+  const modules = join(project, "node_modules");
+  const alias = "@old/yaml";
+  writeFileSync(join(project, "package.json"), JSON.stringify({ dependencies: { wrapper: "*", [alias]: "npm:yaml@1" } }));
+  const wrapper = join(modules, "wrapper");
+  mkdirSync(join(wrapper, ".agents"), { recursive: true });
+  writeFileSync(join(wrapper, "package.json"), JSON.stringify({ name: "wrapper" }));
+  writeFileSync(join(wrapper, ".agents/library-skills.json"), JSON.stringify({ include: [alias, "yaml"] }));
+  writeNodePackageSkillAt({ packageRoot: join(modules, alias), packageName: "yaml", version: "1", skillName: "yaml-v1" });
+
+  process.chdir(project);
+  const { log } = mockConsole();
+  async function scan() {
+    await main(["node", "library-skills", "scan", "--json"]);
+    return JSON.parse(String(log.mock.lastCall?.[0]));
+  }
+
+  const old = { name: "yaml-v1", package: alias, version: "1", roots: [alias, "wrapper"] };
+  expect(await scan()).toMatchObject({
+    skills: [old],
+    missing_includes: [{ ecosystem: "npm", package: "yaml", included_by: ["wrapper"] }],
+  });
+
+  writeNodePackageSkill({ nodeModules: modules, packageName: "yaml", version: "2", skillName: "yaml-v2" });
+  expect(await scan()).toMatchObject({
+    skills: [old, { name: "yaml-v2", package: "yaml", version: "2", roots: ["wrapper"] }],
+    missing_includes: [],
+  });
+});
+
+test("linked npm names share one skill", async () => {
+  const project = tempDir();
+  const modules = join(project, "node_modules");
+  writeFileSync(join(project, "package.json"), JSON.stringify({ dependencies: { yaml: "*", wrapper: "*" } }));
+  writeNodePackageSkill({ nodeModules: modules, packageName: "yaml", skillName: "shared" });
+  symlinkSync(join(modules, "yaml"), join(modules, "legacy-yaml"), "dir");
+  const wrapper = join(modules, "wrapper");
+  mkdirSync(join(wrapper, ".agents"), { recursive: true });
+  writeFileSync(join(wrapper, "package.json"), JSON.stringify({ name: "wrapper" }));
+  writeFileSync(join(wrapper, ".agents/library-skills.json"), JSON.stringify({ include: ["legacy-yaml"] }));
+
+  process.chdir(project);
+  const { log } = mockConsole();
+  await main(["node", "library-skills", "scan", "--json"]);
+  expect(JSON.parse(String(log.mock.lastCall?.[0])).skills).toMatchObject([
+    { name: "shared", package: "yaml", roots: ["wrapper", "yaml"] },
+  ]);
+});
+
+test("npm CLI resolves Python wheel and editable includes separately from exact npm names", async () => {
+  const project = writeProjectWithTopLevelAndTransitiveSkills();
+  const site = join(project, ".venv/lib/python3.12/site-packages");
+  const source = tempDir();
+  const modules = join(project, "node_modules");
+  const config = ".agents/library-skills.json";
+  const record = join(site, "top_level_pkg-1.0.0.dist-info/RECORD");
+  writeFileSync(record, readFileSync(record, "utf8") + "\ntop_level_pkg/" + config + ",,\n");
+  writeFileSync(join(site, "top_level_pkg", config), JSON.stringify({ include: ["Editable.Pkg", "only-npm"] }));
+  const dist = writeDistribution({ sitePackages: site, distInfoName: "editable.dist-info", packageName: "Editable-Pkg", version: "1", records: [] });
+  writeFileSync(join(dist, "direct_url.json"), JSON.stringify({ dir_info: { editable: true }, url: pathToFileURL(source).href }));
+  for (const dir of ["src/pkg", "member", "env", ".hidden", "node_modules/private"]) {
+    mkdirSync(join(source, dir, ".agents"), { recursive: true });
+    writeFileSync(join(source, dir, config), JSON.stringify({ include: [dir === "src/pkg" ? "TRANSITIVE_pkg" : "leaked"] }));
+  }
+  writeFileSync(join(source, "member/pyproject.toml"), "");
+  writeFileSync(join(source, "env/pyvenv.cfg"), "");
+  mkdirSync(join(source, "other/.agents"), { recursive: true });
+  symlinkSync(join(site, "top_level_pkg", config), join(source, "other", config));
+  writeFileSync(join(project, "package.json"), JSON.stringify({ dependencies: { "root.pkg": "*" } }));
+  for (const name of ["only-npm", "root.pkg", "root-pkg", "top-level-pkg"]) {
+    writeNodePackageSkill({ nodeModules: modules, packageName: name, skillName: name.replace(".", "-") + "-node" });
+  }
+  writeFileSync(join(modules, "root.pkg", config), JSON.stringify({ include: ["only-npm", "editable-pkg"] }));
+
+  process.chdir(project);
+  const { log } = mockConsole();
+  await main(["node", "library-skills", "scan", "--json"]);
+  const scan = JSON.parse(String(log.mock.lastCall?.[0]));
+  expect(scan.skills.map(({ name, roots }: {name: string; roots: string[]}) => [name, roots])).toEqual([
+    ["top-skill", ["top-level-pkg"]],
+    ["transitive-skill", ["top-level-pkg"]],
+    ["only-npm-node", ["root.pkg"]],
+    ["root-pkg-node", ["root.pkg"]],
+  ]);
+  expect(scan.missing_includes).toEqual([
+    { package: "editable-pkg", ecosystem: "npm", included_by: ["root.pkg"] },
+    { package: "only-npm", ecosystem: "python", included_by: ["top-level-pkg"] },
+  ]);
+  // An unrelated installed package supplies the same name as a candidate.
+  vi.mocked(checkbox).mockImplementationOnce(async ({ choices }) => {
+    expect(choices.some((choice) => !Separator.isSeparator(choice) && choice.short === "root-pkg-node")).toBe(false);
+    return [];
+  });
+  await main(["node", "library-skills", "install"]);
+  vi.mocked(checkbox).mockClear();
+  await main(["node", "library-skills", "install", "--skill", "root-pkg-node"]);
+  expect(log).toHaveBeenCalledWith("No skills selected.");
+  expect(checkbox).not.toHaveBeenCalled();
+});
+
+test("reads only reachable include configs and reports malformed declarations", async () => {
+  const project = tempDir();
+  const nodeModules = join(project, "node_modules");
+  const configs = { array: "[]", malformed: "{", blank: '{"include":[" "]}', nulls: '{"include":null}', empty: '{"extension":1}', ignored: "{" };
+  writeFileSync(join(project, "package.json"), JSON.stringify({ dependencies: { array: "*", malformed: "*", blank: "*", nulls: "*", empty: "*" } }));
+  for (const [name, contents] of Object.entries(configs)) {
+    writeNodePackageSkill({ nodeModules, packageName: name, skillName: name });
+    writeFileSync(join(nodeModules, name, ".agents/library-skills.json"), contents);
+  }
+  process.chdir(project);
+  const { log } = mockConsole();
+  await main(["node", "library-skills", "scan", "--all", "--json"]);
+  const scan = JSON.parse(String(log.mock.lastCall?.[0]));
+  const warnings = scan.warnings.map((warning: string) => warning.slice(nodeModules.length + 1));
+  expect(warnings).toEqual([
+    expect.stringContaining("array/.agents/library-skills.json: expected a JSON object"),
+    expect.stringContaining("blank/.agents/library-skills.json: 'include' must be a list of package names"),
+    expect.stringContaining("malformed/.agents/library-skills.json: could not read config"),
+    expect.stringContaining("nulls/.agents/library-skills.json: 'include' must be a list of package names"),
+  ]);
 });
 
 function tempDir(): string {

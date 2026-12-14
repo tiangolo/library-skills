@@ -1,6 +1,5 @@
 import {
 	existsSync,
-	lstatSync,
 	readFileSync,
 	readdirSync,
 	realpathSync,
@@ -13,6 +12,7 @@ import {
 	join,
 	relative,
 	resolve,
+	sep,
 } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parse } from "csv-parse/sync";
@@ -33,6 +33,13 @@ export interface ScanResult {
 	environmentPath?: string;
 }
 
+export interface PackageScan extends ScanResult {
+	// An empty set records an installed package without an include declaration.
+	configPaths: Map<string, Set<string>>;
+}
+
+const CONFIG_PATH = ".agents/library-skills.json";
+
 interface DistributionInfo {
 	name: string;
 	version: string;
@@ -40,8 +47,8 @@ interface DistributionInfo {
 
 const SKILL_NAME_RE = /^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$/;
 
-export function scanPythonDistributions(sitePackages: string): ScanResult {
-	const result: ScanResult = { skills: [], warnings: [] };
+export function scanPythonDistributions(sitePackages: string): PackageScan {
+	const result: PackageScan = { skills: [], warnings: [], configPaths: new Map() };
 	const seenSkillDirs = new Set<string>();
 
 	if (!isDirectory(sitePackages)) {
@@ -65,7 +72,11 @@ export function scanPythonDistributions(sitePackages: string): ScanResult {
 			continue;
 		}
 
+		const name = normalizePackageName(dist.name);
+		const configPaths = result.configPaths.get(name) ?? new Set<string>();
+		result.configPaths.set(name, configPaths);
 		const found = scanDistributionRecords({
+			configPaths,
 			sitePackages,
 			distInfo,
 			packageName: dist.name,
@@ -75,9 +86,26 @@ export function scanPythonDistributions(sitePackages: string): ScanResult {
 		result.skills.push(...found.skills);
 		result.warnings.push(...found.warnings);
 
-		if (found.skills.length === 0) {
-			const fallback = scanEditableDirectUrl({
-				distInfo,
+		if (found.skills.length && configPaths.size) {
+			continue;
+		}
+		const sourceRoot = readEditableSourceRoot(distInfo);
+		if (!sourceRoot) {
+			continue;
+		}
+		const agentsDirs = editableAgentsDirs(sourceRoot, sitePackages);
+		if (!configPaths.size) {
+			for (const agents of agentsDirs) {
+				const config = join(agents, "library-skills.json");
+				if (isFile(config) && ownedEditablePath(realpathOrResolve(config), sourceRoot, sitePackages)) {
+					configPaths.add(config);
+				}
+			}
+		}
+		if (!found.skills.length) {
+			const fallback = scanEditableSkills({
+				agentsDirs,
+				sourceRoot,
 				sitePackages,
 				packageName: dist.name,
 				packageVersion: dist.version,
@@ -91,9 +119,9 @@ export function scanPythonDistributions(sitePackages: string): ScanResult {
 	return result;
 }
 
-export function scanNodePackages(nodeModules: string): ScanResult {
-	const result: ScanResult = { skills: [], warnings: [] };
-	const seenSkillDirs = new Set<string>();
+export function scanNodePackages(nodeModules: string): PackageScan {
+	const result: PackageScan = { skills: [], warnings: [], configPaths: new Map() };
+	const bySource = new Map<string, Skill | null>();
 
 	if (!isDirectory(nodeModules)) {
 		result.warnings.push(`node_modules directory not found: ${nodeModules}`);
@@ -107,19 +135,31 @@ export function scanNodePackages(nodeModules: string): ScanResult {
 			continue;
 		}
 
-		for (const skillMd of findNodeSkillMarkdownFiles(packageRoot)) {
+		const packageName = relative(nodeModules, packageRoot).split(sep).join("/");
+		const configPaths = result.configPaths.get(packageName) ?? new Set<string>();
+		result.configPaths.set(packageName, configPaths);
+		const config = join(packageRoot, CONFIG_PATH);
+		if (isFile(config)) {
+			configPaths.add(config);
+		}
+
+		for (const skillMd of findSkillMarkdownFiles(join(packageRoot, ".agents"))) {
 			const skillDir = realpathOrResolve(dirname(skillMd));
-			if (seenSkillDirs.has(skillDir)) {
+			const existing = bySource.get(skillDir);
+			if (existing !== undefined) {
+				if (existing && existing.packageName !== packageName) {
+					result.skills.push({ ...existing, packageName, packageVersion: packageInfo.version });
+				}
 				continue;
 			}
-			seenSkillDirs.add(skillDir);
 
 			const [skill, warning] = loadSkill({
 				skillDir,
 				skillMd: realpathOrResolve(skillMd),
-				packageName: packageInfo.name,
+				packageName,
 				packageVersion: packageInfo.version,
 			});
+			bySource.set(skillDir, skill);
 			if (skill) {
 				result.skills.push(skill);
 			} else if (warning) {
@@ -174,8 +214,8 @@ function readNodePackageInfo(packageRoot: string): DistributionInfo | null {
 	return { name, version: typeof version === "string" ? version : "" };
 }
 
-function findNodeSkillMarkdownFiles(packageRoot: string): string[] {
-	const skillsRoot = join(packageRoot, ".agents", "skills");
+function findSkillMarkdownFiles(agentsDir: string): string[] {
+	const skillsRoot = join(agentsDir, "skills");
 	if (!isDirectory(skillsRoot)) {
 		return [];
 	}
@@ -229,12 +269,14 @@ function parseMetadataHeaders(text: string): Map<string, string> {
 }
 
 function scanDistributionRecords({
+	configPaths,
 	sitePackages,
 	distInfo,
 	packageName,
 	packageVersion,
 	seenSkillDirs,
 }: {
+	configPaths: Set<string>;
 	sitePackages: string;
 	distInfo: string;
 	packageName: string;
@@ -256,6 +298,10 @@ function scanDistributionRecords({
 
 	for (const row of rows) {
 		const installedPath = row[0];
+		if (installedPath === CONFIG_PATH || installedPath.endsWith("/" + CONFIG_PATH)) {
+			configPaths.add(resolve(sitePackages, installedPath));
+			continue;
+		}
 		if (!isSkillFileRecord(installedPath)) {
 			continue;
 		}
@@ -301,31 +347,25 @@ function isSkillFileRecord(installedPath: string): boolean {
 	return false;
 }
 
-function scanEditableDirectUrl({
-	distInfo,
+function scanEditableSkills({
+	agentsDirs,
+	sourceRoot,
 	sitePackages,
 	packageName,
 	packageVersion,
 	seenSkillDirs,
 }: {
-	distInfo: string;
-	sitePackages?: string;
+	agentsDirs: string[];
+	sourceRoot: string;
+	sitePackages: string;
 	packageName: string;
 	packageVersion: string;
 	seenSkillDirs: Set<string>;
 }): ScanResult {
 	const result: ScanResult = { skills: [], warnings: [] };
-	const sourceRoot = readEditableSourceRoot(distInfo);
-	if (sourceRoot === null) {
-		return result;
-	}
-
-	for (const skillMd of findSkillMarkdownFiles(sourceRoot)) {
+	for (const skillMd of agentsDirs.flatMap(findSkillMarkdownFiles).sort()) {
 		const resolvedSkillMd = realpathOrResolve(skillMd);
-		if (!isRelativeTo(resolvedSkillMd, sourceRoot)) {
-			continue;
-		}
-		if (sitePackages && isRelativeTo(resolvedSkillMd, sitePackages)) {
+		if (!ownedEditablePath(resolvedSkillMd, sourceRoot, sitePackages)) {
 			continue;
 		}
 
@@ -381,41 +421,46 @@ function readEditableSourceRoot(distInfo: string): string | null {
 	return isDirectory(sourceRoot) ? realpathOrResolve(sourceRoot) : null;
 }
 
-function findSkillMarkdownFiles(root: string): string[] {
-	const found: string[] = [];
-
-	function walk(directory: string): void {
-		let entries: string[];
+function editableAgentsDirs(sourceRoot: string, sitePackages: string): string[] {
+	const agentsDirs: string[] = [];
+	const pending = [sourceRoot];
+	while (pending.length) {
+		const directory = pending.pop()!;
+		if (
+			directory !== sourceRoot &&
+			(directory === sitePackages ||
+				isFile(join(directory, "pyproject.toml")) ||
+				isFile(join(directory, "pyvenv.cfg")))
+		) {
+			continue;
+		}
+		// Avoid entering other projects, installed dependencies and generated directories.
+		let entries;
 		try {
-			entries = readdirSync(directory).sort();
+			entries = readdirSync(directory, { withFileTypes: true });
 		} catch {
-			return;
+			continue;
 		}
 		for (const entry of entries) {
-			const fullPath = join(directory, entry);
-			let stat;
-			try {
-				stat = lstatSync(fullPath);
-			} catch {
-				/* v8 ignore next -- defensive against filesystem races during directory walks. */
-				continue;
-			}
-			if (stat.isSymbolicLink()) {
-				if (entry === "SKILL.md" && isSkillMarkdownPath(root, fullPath)) {
-					found.push(fullPath);
-				}
-				continue;
-			}
-			if (stat.isDirectory()) {
-				walk(fullPath);
-			} else if (entry === "SKILL.md" && isSkillMarkdownPath(root, fullPath)) {
-				found.push(fullPath);
+			const path = join(directory, entry.name);
+			if (entry.name === ".agents" && isDirectory(path)) {
+				agentsDirs.push(path);
+			} else if (
+				entry.isDirectory() && !entry.name.startsWith(".") && entry.name !== "node_modules"
+			) {
+				pending.push(path);
 			}
 		}
 	}
+	return agentsDirs;
+}
 
-	walk(root);
-	return found;
+function ownedEditablePath(resolved: string, sourceRoot: string, sitePackages: string): boolean {
+	return isRelativeTo(resolved, sourceRoot) && !isRelativeTo(resolved, sitePackages);
+}
+
+function isFile(path: string): boolean {
+	return statSync(path, { throwIfNoEntry: false })?.isFile() === true;
 }
 
 function loadSkill({
@@ -550,16 +595,7 @@ function isRelativeTo(path: string, parent: string): boolean {
 	);
 }
 
-function isSkillMarkdownPath(root: string, skillMd: string): boolean {
-	const relativePath = relative(root, skillMd);
-	if (relativePath === "" || relativePath.startsWith("..")) {
-		return false;
-	}
-	const parts = relativePath.split(/[\\/]+/);
-	return isSkillFileRecord(parts.join("/"));
-}
-
-function realpathOrResolve(path: string): string {
+export function realpathOrResolve(path: string): string {
 	try {
 		return realpathSync(path);
 	} catch {
@@ -573,12 +609,10 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 export const testing = {
 	findSkillMarkdownFiles,
-	findNodeSkillMarkdownFiles,
+	editableAgentsDirs,
 	iterNodePackageRoots,
 	isSkillFileRecord,
-	isSkillMarkdownPath,
 	realpathOrResolve,
 	readNodePackageInfo,
 	readEditableSourceRoot,
-	scanEditableDirectUrl,
 };

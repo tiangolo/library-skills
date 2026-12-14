@@ -4,6 +4,7 @@ import shutil
 from dataclasses import dataclass
 from importlib import metadata, resources
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from .scanner import Skill
 
@@ -234,18 +235,16 @@ def install_tool_skill(target_dir: Path) -> Path:
         raise ToolSkillError(f"Cannot overwrite {status.status}: {status.path}")
 
     dest = target_dir / TOOL_SKILL_NAME
-    if dest.exists():
-        shutil.rmtree(dest)
     dest.mkdir(parents=True, exist_ok=True)
-    (dest / "SKILL.md").write_text(get_tool_skill_template(), encoding="utf-8")
-    (dest / TOOL_SKILL_MARKER).write_text(
-        json.dumps(
-            {"kind": TOOL_SKILL_KIND, "version": get_tool_skill_version()},
-            indent=2,
+    marker = {"kind": TOOL_SKILL_KIND, "version": get_tool_skill_version()}
+    with TemporaryDirectory(dir=dest) as work_dir:
+        staged = Path(work_dir)
+        (staged / "SKILL.md").write_text(get_tool_skill_template(), encoding="utf-8")
+        (staged / TOOL_SKILL_MARKER).write_text(
+            json.dumps(marker, indent=2) + "\n", encoding="utf-8"
         )
-        + "\n",
-        encoding="utf-8",
-    )
+        (staged / TOOL_SKILL_MARKER).replace(dest / TOOL_SKILL_MARKER)
+        (staged / "SKILL.md").replace(dest / "SKILL.md")
     return dest
 
 
