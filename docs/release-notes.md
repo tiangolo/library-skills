@@ -2,6 +2,8 @@
 
 ## Latest Changes
 
+## 0.0.22 (2026-12-14)
+
 ### Features
 
 * ✨ Add recursive package includes for library skills. PR [#250](https://github.com/tiangolo/library-skills/pull/250) by [@tiangolo](https://github.com/tiangolo).
