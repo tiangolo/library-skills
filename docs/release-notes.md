@@ -2,6 +2,10 @@
 
 ## Latest Changes
 
+### Internal
+
+* 🔨 Get rid of `pull_request_target` trigger in GH workflows. PR [#249](https://github.com/tiangolo/library-skills/pull/249) by [@YuriiMotov](https://github.com/YuriiMotov).
+
 ## 0.0.22 (2026-12-14)
 
 ### Features
