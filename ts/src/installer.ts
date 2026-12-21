@@ -14,10 +14,11 @@ import {
   unlinkSync,
   writeFileSync,
 } from "node:fs";
-import { dirname, join, relative, resolve } from "node:path";
+import { dirname, join, relative, resolve, sep } from "node:path";
 import type { Skill } from "./scanner.js";
 
 export const UNIVERSAL_SKILLS_DIR = ".agents/skills";
+export const CONAN_PROVENANCE_PATH = ".agents/.library-skills-conan.json";
 export const CLAUDE_SKILLS_DIR = ".claude/skills";
 export const TOOL_SKILL_NAME = "library-skills";
 export const TOOL_SKILL_MARKER = ".library-skills.json";
@@ -148,6 +149,77 @@ export function uninstallSkill(skillName: string, targetDir: string): boolean {
     return true;
   }
   return false;
+}
+
+export type ConanProvenance = Record<string, string>;
+
+export function conanLinkKey(projectRoot: string, linkPath: string): string {
+  return relative(resolve(projectRoot), resolve(linkPath)).split(sep).join("/");
+}
+
+export function readConanProvenance(projectRoot: string): ConanProvenance {
+  const path = join(projectRoot, CONAN_PROVENANCE_PATH);
+  if (!existsSync(path)) {
+    return {};
+  }
+  let data: unknown;
+  try {
+    data = JSON.parse(readFileSync(path, "utf-8"));
+  } catch (error) {
+    throw new InstallError(`Could not read Conan provenance file ${path}: ${String(error)}`);
+  }
+  if (!data || typeof data !== "object" || Array.isArray(data)) {
+    throw new InstallError(`Conan provenance file must contain a JSON object: ${path}`);
+  }
+  for (const value of Object.values(data)) {
+    if (typeof value !== "string") {
+      throw new InstallError(`Conan provenance file has a non-string target: ${path}`);
+    }
+  }
+  return data as ConanProvenance;
+}
+
+function writeConanProvenance(projectRoot: string, data: ConanProvenance): void {
+  const path = join(projectRoot, CONAN_PROVENANCE_PATH);
+  if (Object.keys(data).length === 0) {
+    rmSync(path, { force: true });
+    return;
+  }
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, JSON.stringify(data, null, 2) + "\n", "utf-8");
+}
+
+export function recordConanLinks(
+  projectRoot: string,
+  links: Array<{ linkPath: string; target: string }>,
+): void {
+  if (links.length === 0) {
+    return;
+  }
+  const data = readConanProvenance(projectRoot);
+  for (const { linkPath, target } of links) {
+    data[conanLinkKey(projectRoot, linkPath)] = resolve(target);
+  }
+  writeConanProvenance(projectRoot, sortKeys(data));
+}
+
+export function forgetConanLinks(projectRoot: string, linkPaths: string[]): void {
+  const data = readConanProvenance(projectRoot);
+  let changed = false;
+  for (const linkPath of linkPaths) {
+    const key = conanLinkKey(projectRoot, linkPath);
+    if (key in data) {
+      delete data[key];
+      changed = true;
+    }
+  }
+  if (changed) {
+    writeConanProvenance(projectRoot, data);
+  }
+}
+
+function sortKeys(data: ConanProvenance): ConanProvenance {
+  return Object.fromEntries(Object.keys(data).sort().map((key) => [key, data[key]]));
 }
 
 export function inspectToolSkill(targetDir: string, template: string): ToolSkillStatus {
