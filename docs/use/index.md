@@ -159,6 +159,13 @@ repos:
 
 If the hook fails, run `library-skills` to install, repair, or remove managed skills, then commit the resulting changes.
 
+For a Conan project, add a separate hook with `--conan --check` in `entry`
+and match the Conan inputs, for example:
+
+```yaml
+files: ^(conanfile\.py|conanfile\.txt|conan\.lock)$
+```
+
 ## Agents
 
 This will work with AI Agents that support the `.agents` directory (most of them), including:
