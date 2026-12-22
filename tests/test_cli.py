@@ -1,6 +1,7 @@
 import importlib
 import json
 import os
+import re
 import shutil
 import sys
 import types
@@ -2141,7 +2142,8 @@ def test_conan_options_require_conan_flag(tmp_path, monkeypatch):
     result = runner.invoke(app, ["scan", "--conan-root-ref", "pkg/1.0"])
 
     assert result.exit_code == 2
-    assert "require --conan" in result.output
+    output = re.sub(r"\x1b\[[0-9;]*m", "", result.output)
+    assert "require --conan" in output
 
 
 def test_conan_discovery_failure_exits_before_mutation(tmp_path, monkeypatch):

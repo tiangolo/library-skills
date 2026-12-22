@@ -86,7 +86,7 @@ npx library-skills --conan
 
 Conan recipes bundle skills at `.agents/skills/<skill-name>/SKILL.md` and export the `.agents` directory in the recipe, for example with `exports = ".agents/*"`. Direct requirements, tool requirements, test requirements, and Python requirements are discovered; add `--all` for transitive dependencies.
 
-The Conan integration requires the Conan 2 CLI on `PATH`, uses the resolved recipe exports from the local cache, and does not require binary packages to be built. See the [Conan usage documentation](./use/index.md#conan-2) and the [recipe packaging documentation](./create/index.md#in-conan-2) for root exports, profiles, lockfiles, options, and security considerations.
+The Conan integration requires the Conan 2 CLI on `PATH`, uses the resolved recipe exports from the local cache, and does not require binary packages to be built. See the [Conan usage documentation](https://library-skills.io/use/#conan-2) and the [recipe packaging documentation](https://library-skills.io/create/#in-conan-2) for root exports, profiles, lockfiles, options, and security considerations.
 
 ## Why Library Skills
 
