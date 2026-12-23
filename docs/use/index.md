@@ -32,7 +32,7 @@ This command will:
 
 * Check the **dependencies** you have defined, in `pyproject.toml` or `package.json`.
 * Scan your project installation **environment**, e.g. a `.venv` directory or PEP 832 `.venv` redirect file in Python, or `node_modules` in Node.js.
-* Find the **skills** available from the libraries you have installed, by default, filtered by your direct dependencies.
+* Find the **skills** offered by your direct dependencies, including those they reference in other installed packages.
 * Show the current skill installation status, including skills to install, repair, remove, or skip.
 * Ask you which managed skill symlinks you want to **repair** or **remove**.
 * Ask you which new skills you want to **install**.
@@ -77,6 +77,8 @@ npx library-skills
 
 ////
 
+After upgrading your dependencies, rerun Library Skills to choose any newly offered skills. If you already installed the Library Skills tool skill, running the CLI or installing a new skill refreshes its managed copy when the bundled instructions change. Use `--yes` for an unattended sync.
+
 Library Skills can repair managed symlinks when a skill moved to a new location, and it can remove managed symlinks when the package or skill disappeared.
 
 It will not remove hand-authored skill directories or copied skill directories.
@@ -109,7 +111,7 @@ npx library-skills --yes
 
 ////
 
-Use `--check` to validate the current state without changing files. It exits with status code 1 if installs drift.
+Use `--check` to validate the current state without changing files. A stale managed tool skill also causes the check to exit with status code 1. Run `library-skills --yes` to refresh it and reconcile managed symlinks.
 
 ## Pre-Commit Hook
 

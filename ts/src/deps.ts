@@ -73,6 +73,7 @@ export function getNodeTopLevelDeps(projectRoot: string): Set<string> | null {
 
 export function getNodeTopLevelDepsFromFiles(
 	packageJsonFiles: string[],
+	normalize = true,
 ): Set<string> | null {
 	if (packageJsonFiles.length === 0) {
 		return null;
@@ -89,7 +90,7 @@ export function getNodeTopLevelDepsFromFiles(
 			return null;
 		}
 		found = true;
-		extractNodeTopLevelDeps(data, deps);
+		extractNodeTopLevelDeps(data, deps, normalize);
 	}
 
 	return found ? deps : null;
@@ -113,6 +114,7 @@ function readPackageJson(packageJson: string): Record<string, unknown> | null {
 function extractNodeTopLevelDeps(
 	data: Record<string, unknown>,
 	deps: Set<string>,
+	normalize: boolean,
 ): void {
 	for (const field of [
 		"dependencies",
@@ -125,7 +127,7 @@ function extractNodeTopLevelDeps(
 			continue;
 		}
 		for (const packageName of Object.keys(dependencies)) {
-			deps.add(normalizePackageName(packageName));
+			deps.add(normalize ? normalizePackageName(packageName) : packageName);
 		}
 	}
 }
@@ -141,15 +143,10 @@ export function getTopLevelDeps(projectRoot: string): Set<string> | null {
 	return new Set(dependencySets.flatMap((deps) => [...deps]));
 }
 
-export function getWorkspaceTopLevelDeps(pyprojects: string[]): Set<string> | null {
-	return getPythonTopLevelDepsFromFiles(pyprojects);
-}
-
-export function getNodeWorkspaceTopLevelDeps(
-	packageJsonFiles: string[],
-): Set<string> | null {
-	return getNodeTopLevelDepsFromFiles(packageJsonFiles);
-}
+export {
+	getPythonTopLevelDepsFromFiles as getWorkspaceTopLevelDeps,
+	getNodeTopLevelDepsFromFiles as getNodeWorkspaceTopLevelDeps,
+};
 
 function extractDepsFromSpecs(depSpecs: unknown[], deps: Set<string>): void {
 	for (const depSpec of depSpecs) {

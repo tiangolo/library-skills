@@ -5,11 +5,14 @@ from pathlib import Path
 from unittest.mock import patch
 
 from rich.console import Console
+from rich.text import Text
+from rich_toolkit.menu import Menu
 from typer.testing import CliRunner
 
 import library_skills.cli as cli
 import library_skills.ui as ui
 from library_skills.cli import app
+from library_skills.includes import PackageTree
 from library_skills.installer import (
     TOOL_SKILL_MARKER,
     TOOL_SKILL_NAME,
@@ -169,6 +172,46 @@ def add_node_workspace_files(project: Path) -> None:
     )
 
 
+def write_distribution(
+    site_packages: Path,
+    dist_name: str,
+    *,
+    skill_names: list[str],
+    include: list[str] | None = None,
+    package_dir: str | None = None,
+) -> list[Path]:
+    package_dir = package_dir or dist_name.replace("-", "_")
+    agents = site_packages / package_dir / ".agents"
+    skill_dirs = []
+    files = []
+    for name in skill_names:
+        skill_dir = agents / "skills" / name
+        skill_dir.mkdir(parents=True)
+        skill_md = skill_dir / "SKILL.md"
+        skill_md.write_text(
+            f"---\nname: {name}\ndescription: Demo skill.\n---\n", encoding="utf-8"
+        )
+        skill_dirs.append(skill_dir)
+        files.append(skill_md)
+    if include is not None:
+        agents.mkdir(parents=True, exist_ok=True)
+        config = agents / "library-skills.json"
+        config.write_text(json.dumps({"include": include}), encoding="utf-8")
+        files.append(config)
+
+    dist_info = site_packages / f"{package_dir}-1.0.0.dist-info"
+    dist_info.mkdir(parents=True, exist_ok=True)
+    (dist_info / "METADATA").write_text(
+        f"Metadata-Version: 2.4\nName: {dist_name}\nVersion: 1.0.0\n",
+        encoding="utf-8",
+    )
+    (dist_info / "RECORD").write_text(
+        "".join(f"{path.relative_to(site_packages).as_posix()},,\n" for path in files),
+        encoding="utf-8",
+    )
+    return skill_dirs
+
+
 def write_distribution_skill(
     site_packages: Path,
     *,
@@ -176,23 +219,8 @@ def write_distribution_skill(
     package_dir: str,
     skill_name: str,
 ) -> Path:
-    skill_dir = site_packages / package_dir / ".agents" / "skills" / skill_name
-    skill_dir.mkdir(parents=True)
-    skill_md = skill_dir / "SKILL.md"
-    skill_md.write_text(
-        f"---\nname: {skill_name}\ndescription: Demo skill.\n---\n",
-        encoding="utf-8",
-    )
-
-    dist_info = site_packages / f"{package_dir}-1.0.0.dist-info"
-    dist_info.mkdir(exist_ok=True)
-    dist_info.joinpath("METADATA").write_text(
-        f"Metadata-Version: 2.4\nName: {dist_name}\nVersion: 1.0.0\n",
-        encoding="utf-8",
-    )
-    dist_info.joinpath("RECORD").write_text(
-        f"{skill_md.relative_to(site_packages).as_posix()},,\n",
-        encoding="utf-8",
+    (skill_dir,) = write_distribution(
+        site_packages, dist_name, package_dir=package_dir, skill_names=[skill_name]
     )
     return skill_dir
 
@@ -216,6 +244,7 @@ def write_node_package_skill_at(
     *,
     package_name: str,
     skill_name: str,
+    version: str = "2.0.0",
 ) -> Path:
     skill_dir = package_root / ".agents" / "skills" / skill_name
     skill_dir.mkdir(parents=True)
@@ -224,38 +253,10 @@ def write_node_package_skill_at(
         encoding="utf-8",
     )
     package_root.joinpath("package.json").write_text(
-        json.dumps({"name": package_name, "version": "2.0.0"}),
+        json.dumps({"name": package_name, "version": version}),
         encoding="utf-8",
     )
     return skill_dir
-
-
-def write_distribution(
-    site_packages: Path,
-    *,
-    dist_name: str,
-    package_dir: str,
-    skill_names: list[str],
-) -> list[Path]:
-    skill_dirs = [
-        write_distribution_skill(
-            site_packages,
-            dist_name=dist_name,
-            package_dir=package_dir,
-            skill_name=skill_name,
-        )
-        for skill_name in skill_names
-    ]
-    dist_info = site_packages / f"{package_dir}-1.0.0.dist-info"
-    record_paths = [
-        (skill_dir / "SKILL.md").relative_to(site_packages).as_posix()
-        for skill_dir in skill_dirs
-    ]
-    dist_info.joinpath("RECORD").write_text(
-        "".join(f"{record_path},,\n" for record_path in record_paths),
-        encoding="utf-8",
-    )
-    return skill_dirs
 
 
 def make_cli_skill(tmp_path: Path, name: str = "demo-skill") -> cli.Skill:
@@ -305,6 +306,235 @@ def test_scan_filters_to_top_level_dependencies_by_default(tmp_path, monkeypatch
     assert all_result.exit_code == 0
     assert "top-skill" in all_result.output
     assert "transitive-skill" in all_result.output
+
+
+def test_recursive_package_includes(tmp_path, monkeypatch):
+    project = write_project(tmp_path, dependencies=["pydantic-ai", "team-tools"])
+    site = project / ".venv" / "lib" / "python3.12" / "site-packages"
+    write_distribution(
+        site,
+        "pydantic-ai",
+        skill_names=[],
+        include=["Pydantic.AI_Slim", "pydantic-ai-slim"],
+    )
+    skill_dirs = write_distribution(
+        site,
+        "pydantic-ai-slim",
+        skill_names=["build-agent", "test-agent"],
+        include=["evals", "trace"],
+    )
+    write_distribution(
+        site, "evals", skill_names=["evals-skill"], include=["pydantic-ai", "optional"]
+    )
+    write_distribution(
+        site, "team-tools", skill_names=[], include=["trace", "optional"]
+    )
+    write_distribution(site, "trace", skill_names=["trace-skill"])
+    write_distribution(site, "unrelated", skill_names=["unrelated-skill"])
+
+    write_node_package_skill(project, package_name="trace", skill_name="node-skill")
+    monkeypatch.chdir(project)
+    for command in ["scan", "list"]:
+        result = runner.invoke(app, [command, "--json"])
+        assert result.exit_code == 0
+        payload = json.loads(result.output)
+        assert payload["warnings"] == []
+        assert payload["missing_includes"] == [
+            {
+                "package": "optional",
+                "ecosystem": "python",
+                "included_by": ["evals", "team-tools"],
+            }
+        ]
+        assert [(s["name"], s["roots"]) for s in payload["skills"]] == [
+            ("evals-skill", ["pydantic-ai"]),
+            ("build-agent", ["pydantic-ai"]),
+            ("test-agent", ["pydantic-ai"]),
+            ("trace-skill", ["pydantic-ai", "team-tools"]),
+        ]
+        for item in payload["skills"]:
+            assert (Path(item["path"]) / "SKILL.md").is_file()
+        text_result = runner.invoke(app, [command])
+        assert text_result.exit_code == 0
+        assert "    evals" in text_result.output
+        assert "  trace (also included by pydantic-ai-slim)" in text_result.output
+        assert (
+            "  optional (not installed) (also included by evals)" in text_result.output
+        )
+
+    all_items = json.loads(runner.invoke(app, ["scan", "--all", "--json"]).output)[
+        "skills"
+    ]
+    assert {s["name"] for s in all_items if not s["roots"]} == {
+        "unrelated-skill",
+        "node-skill",
+    }
+
+    def choose(menu):
+        # Exercise the actual menu renderer and keyboard handlers without a terminal.
+        def render():
+            return menu.style._build_menu_options(menu, Text("\n")).plain
+
+        menu._max_visible = 50
+        lines = render().splitlines()
+        assert lines[0] == "pydantic-ai (included by evals)"
+        assert lines[1] == "  pydantic-ai-slim"
+        assert "    evals" in lines
+        assert any(
+            line.startswith("      ") and line.endswith("evals-skill") for line in lines
+        )
+        assert "optional" not in render()
+        menu.handle_key(" ")
+        menu.handle_key(menu.DOWN_KEY)
+        menu.handle_key(" ")
+        assert len(menu.checked) == 2
+        for char in "trace":
+            menu.handle_key(char)
+        assert "team-tools" in render()
+        assert "build-agent" not in render()
+        menu.handle_key("z")
+        assert "No results found" in render()
+        return [menu._options[i]["value"] for i in sorted(menu.checked)]
+
+    monkeypatch.setattr(Menu, "ask", choose)
+    monkeypatch.setattr(
+        cli,
+        "_select_targets_interactive",
+        lambda project_root, default_targets: default_targets,
+    )
+    result = runner.invoke(app, ["--no-tool-skill"])
+    assert result.exit_code == 0, result.exception
+    installed = project / ".agents" / "skills"
+    assert sorted(p.resolve() for p in installed.iterdir()) == sorted(skill_dirs)
+    names = [s["name"] for s in payload["skills"] if "team-tools" in s["roots"]]
+    result = runner.invoke(
+        app, ["install", "--yes", *[arg for name in names for arg in ("--skill", name)]]
+    )
+    assert result.exit_code == 0
+    assert (installed / "trace-skill").is_symlink()
+
+
+def test_invalid_include_config_keeps_own_skill_discoverable(tmp_path, monkeypatch):
+    project = write_project(tmp_path, dependencies=["wrapper"])
+    site = project / ".venv" / "lib" / "python3.12" / "site-packages"
+    write_distribution(site, "wrapper", skill_names=["own-skill"], include=[])
+    config = site / "wrapper" / ".agents" / "library-skills.json"
+    config.write_text("{", encoding="utf-8")
+    monkeypatch.chdir(project)
+
+    result = runner.invoke(app, ["scan", "--json"])
+
+    assert result.exit_code == 0
+    payload = json.loads(result.output)
+    assert [skill["name"] for skill in payload["skills"]] == ["own-skill"]
+    (warning,) = payload["warnings"]
+    assert warning.startswith(f"{config}: could not read config")
+
+
+def test_node_package_includes_in_python_cli(tmp_path, monkeypatch):
+    project = write_project(tmp_path, dependencies=[])
+    project.joinpath("package.json").write_text(
+        json.dumps({"dependencies": {"@demo/wrapper": "1"}})
+    )
+    wrapper = project / "node_modules" / "@demo" / "wrapper"
+    (wrapper / ".agents").mkdir(parents=True)
+    (wrapper / "package.json").write_text(
+        json.dumps({"name": "@demo/wrapper", "dependencies": {"@demo/slim.pkg": "1"}})
+    )
+    (wrapper / ".agents" / "library-skills.json").write_text(
+        json.dumps({"include": ["@demo/slim.pkg"]})
+    )
+    write_node_package_skill_at(
+        wrapper / "node_modules" / "@demo" / "slim.pkg",
+        package_name="@demo/slim.pkg",
+        skill_name="private",
+        version="1.0.0",
+    )
+    write_node_package_skill(project, package_name="@demo/slim-pkg", skill_name="other")
+    monkeypatch.chdir(project)
+
+    result = runner.invoke(app, ["scan", "--json"])
+    assert result.exit_code == 0
+    payload = json.loads(result.output)
+    assert payload["skills"] == []
+    assert payload["missing_includes"] == [
+        {
+            "ecosystem": "npm",
+            "package": "@demo/slim.pkg",
+            "included_by": ["@demo/wrapper"],
+        }
+    ]
+
+    public_skill = write_node_package_skill(
+        project, package_name="@demo/slim.pkg", skill_name="included"
+    )
+    result = runner.invoke(app, ["scan", "--json"])
+    assert result.exit_code == 0
+    payload = json.loads(result.output)
+    assert payload["missing_includes"] == []
+    (skill,) = payload["skills"]
+    assert skill["name"] == "included"
+    assert skill["version"] == "2.0.0"
+    assert Path(skill["path"]) == public_skill
+
+
+def test_npm_aliases_use_the_top_level_install_name(tmp_path, monkeypatch):
+    modules = tmp_path / "node_modules"
+    alias = "@old/yaml"
+    (tmp_path / "package.json").write_text(
+        json.dumps({"dependencies": {"wrapper": "*", alias: "npm:yaml@1"}})
+    )
+    wrapper = modules / "wrapper"
+    (wrapper / ".agents").mkdir(parents=True)
+    (wrapper / "package.json").write_text('{"name": "wrapper"}')
+    (wrapper / ".agents/library-skills.json").write_text(
+        json.dumps({"include": [alias, "yaml"]})
+    )
+    write_node_package_skill_at(
+        modules / alias, package_name="yaml", version="1", skill_name="yaml-v1"
+    )
+    monkeypatch.chdir(tmp_path)
+
+    def scan():
+        result = runner.invoke(app, ["scan", "--json"])
+        assert result.exit_code == 0
+        data = json.loads(result.output)
+        return {
+            s["name"]: (s["package"], s["version"], s["roots"]) for s in data["skills"]
+        }, data["missing_includes"]
+
+    old = {"yaml-v1": (alias, "1", [alias, "wrapper"])}
+    assert scan() == (
+        old,
+        [{"ecosystem": "npm", "package": "yaml", "included_by": ["wrapper"]}],
+    )
+
+    write_node_package_skill_at(
+        modules / "yaml", package_name="yaml", version="2", skill_name="yaml-v2"
+    )
+    assert scan() == ({**old, "yaml-v2": ("yaml", "2", ["wrapper"])}, [])
+
+
+def test_linked_npm_names_share_one_skill(tmp_path, monkeypatch):
+    modules = tmp_path / "node_modules"
+    (tmp_path / "package.json").write_text(
+        '{"dependencies":{"yaml":"*", "wrapper":"*"}}'
+    )
+    write_node_package_skill_at(
+        modules / "yaml", package_name="yaml", skill_name="shared"
+    )
+    (modules / "legacy-yaml").symlink_to(modules / "yaml", target_is_directory=True)
+    wrapper = modules / "wrapper"
+    (wrapper / ".agents").mkdir(parents=True)
+    (wrapper / "package.json").write_text('{"name":"wrapper"}')
+    (wrapper / ".agents/library-skills.json").write_text('{"include":["legacy-yaml"]}')
+    monkeypatch.chdir(tmp_path)
+
+    result = runner.invoke(app, ["scan", "--json"])
+    assert result.exit_code == 0
+    (skill,) = json.loads(result.output)["skills"]
+    assert skill["package"] == "yaml"
+    assert skill["roots"] == ["wrapper", "yaml"]
 
 
 def test_workspace_member_scan_uses_workspace_venv_and_member_deps(
@@ -772,6 +1002,27 @@ def test_scan_includes_python_and_node_package_skills(tmp_path, monkeypatch):
     ]
 
 
+def test_same_named_packages_are_filtered_by_ecosystem(tmp_path, monkeypatch):
+    project = write_project(tmp_path, dependencies=["redis"])
+    (project / "package.json").write_text(json.dumps({"dependencies": {"debug": "1"}}))
+    site = project / ".venv" / "lib" / "python3.12" / "site-packages"
+    for package in ["redis", "debug"]:
+        write_distribution_skill(
+            site, dist_name=package, package_dir=package, skill_name=f"python-{package}"
+        )
+        write_node_package_skill(
+            project, package_name=package, skill_name=f"npm-{package}"
+        )
+    monkeypatch.chdir(project)
+
+    result = runner.invoke(app, ["scan", "--json"])
+    assert result.exit_code == 0
+    assert {s["name"]: s["roots"] for s in json.loads(result.output)["skills"]} == {
+        "python-redis": ["redis"],
+        "npm-debug": ["debug"],
+    }
+
+
 def test_install_skill_can_explicitly_select_transitive_dependency(
     tmp_path, monkeypatch
 ):
@@ -791,40 +1042,6 @@ def test_install_skill_can_explicitly_select_transitive_dependency(
     assert result.exit_code == 0
     assert installed.is_symlink()
     assert installed.resolve() == transitive_skill.resolve()
-
-
-def test_editable_project_does_not_claim_node_modules_skills_as_collisions(
-    tmp_path, monkeypatch
-):
-    project = write_project(tmp_path, dependencies=[])
-    site_packages = project / ".venv" / "lib" / "python3.12" / "site-packages"
-    dist_info = site_packages / "demo-0.1.0.dist-info"
-    dist_info.mkdir()
-    dist_info.joinpath("METADATA").write_text(
-        "Metadata-Version: 2.4\nName: demo\nVersion: 0.1.0\n",
-        encoding="utf-8",
-    )
-    dist_info.joinpath("direct_url.json").write_text(
-        json.dumps({"url": project.as_uri(), "dir_info": {"editable": True}}),
-        encoding="utf-8",
-    )
-    node_skill = write_node_package_skill(
-        project, package_name="node-pkg", skill_name="node-skill"
-    )
-    project.joinpath("package.json").write_text(
-        json.dumps({"dependencies": {"node-pkg": "^2.0.0"}}),
-        encoding="utf-8",
-    )
-    monkeypatch.chdir(project)
-
-    check_result = runner.invoke(app, ["--check"])
-    result = runner.invoke(app, ["install", "--all", "--yes"])
-
-    installed = project / ".agents" / "skills" / "node-skill"
-    assert check_result.exit_code == 0
-    assert result.exit_code == 0
-    assert "colliding" not in result.output
-    assert installed.resolve() == node_skill.resolve()
 
 
 def test_yes_repairs_broken_managed_symlink_without_installing_new_skills(
@@ -920,7 +1137,7 @@ def test_check_reports_fixable_drift_without_modifying_files(tmp_path, monkeypat
     assert broken_link.is_symlink()
 
 
-def test_check_ignores_tool_skill_drift_unless_requested(tmp_path, monkeypatch):
+def test_check_allows_missing_optional_tool_skill(tmp_path, monkeypatch):
     project = write_project(tmp_path, dependencies=[])
     monkeypatch.chdir(project)
 
@@ -967,6 +1184,55 @@ def test_tool_skill_installs_and_updates_copied_skill(tmp_path, monkeypatch):
     assert installed.joinpath("SKILL.md").read_text(encoding="utf-8") == (
         get_tool_skill_template()
     )
+
+
+def test_stale_tool_skill_refreshes_without_prompting(tmp_path, monkeypatch):
+    project = write_project(tmp_path, dependencies=[])
+    monkeypatch.chdir(project)
+    managed = cli.install_tool_skill(project / ".claude/skills")
+    instructions = managed / "SKILL.md"
+    instructions.write_text("old instructions")
+    (managed / "notes.txt").write_text("local notes")
+
+    assert runner.invoke(app, ["--check"]).exit_code == 1
+    assert runner.invoke(app, ["--no-tool-skill", "--yes"]).exit_code == 0
+    assert instructions.read_text() == "old instructions"
+
+    result = runner.invoke(app, ["--yes"])
+    assert result.exit_code == 0
+    assert "tool skill: stale" in result.output
+    assert instructions.read_text() == get_tool_skill_template()
+    assert (managed / "notes.txt").read_text() == "local notes"
+    assert not (project / ".agents/skills" / TOOL_SKILL_NAME).exists()
+    assert runner.invoke(app, ["--check"]).exit_code == 0
+    assert "No changes needed." in runner.invoke(app, ["--yes"]).output
+
+    instructions.unlink()
+    assert runner.invoke(app).exit_code == 0
+    assert instructions.read_text() == get_tool_skill_template()
+
+
+def test_agent_install_refreshes_existing_tool_skill(tmp_path, monkeypatch):
+    project = write_project(tmp_path, dependencies=[])
+    write_node_package_skill(project, package_name="demo-pkg", skill_name="demo")
+    monkeypatch.chdir(project)
+    managed = cli.install_tool_skill(project / ".claude/skills")
+    instructions = managed / "SKILL.md"
+    instructions.write_text("old instructions")
+    args = ["install", "--yes", "--skill", "demo"]
+
+    assert runner.invoke(app, ["--no-tool-skill", *args]).exit_code == 0
+    assert instructions.read_text() == "old instructions"
+    assert runner.invoke(app, args).exit_code == 0
+    assert instructions.read_text() == get_tool_skill_template()
+    assert (project / ".agents/skills/demo").is_symlink()
+    assert not (project / ".agents/skills" / TOOL_SKILL_NAME).exists()
+
+    blocked = project / ".agents/skills" / TOOL_SKILL_NAME
+    blocked.mkdir()
+    (blocked / "SKILL.md").write_text("mine")
+    assert runner.invoke(app, ["--tool-skill", *args]).exit_code == 1
+    assert (blocked / "SKILL.md").read_text() == "mine"
 
 
 def test_no_tool_skill_skips_management(tmp_path, monkeypatch):
@@ -1124,7 +1390,7 @@ def test_install_interactive_can_choose_claude_only(tmp_path, monkeypatch):
     monkeypatch.chdir(project)
 
     with (
-        patch.object(cli, "_select_skills_interactive", lambda skills: skills),
+        patch.object(cli, "_select_skills_interactive", lambda skills, tree: skills),
         patch.object(
             cli,
             "_select_targets_interactive",
@@ -1157,7 +1423,7 @@ def test_install_interactive_can_choose_both_targets(tmp_path, monkeypatch):
     monkeypatch.chdir(project)
 
     with (
-        patch.object(cli, "_select_skills_interactive", lambda skills: skills),
+        patch.object(cli, "_select_skills_interactive", lambda skills, tree: skills),
         patch.object(
             cli,
             "_select_targets_interactive",
@@ -1346,6 +1612,10 @@ def test_check_exits_non_zero_for_colliding_skill_names(tmp_path, monkeypatch):
     result = runner.invoke(app, ["--check"])
 
     assert result.exit_code == 1
+    result = runner.invoke(app, ["install"])
+    assert result.exit_code == 0
+    assert "Skipping colliding skill names: duplicate-skill" in result.output
+    assert not (project / ".agents" / "skills" / "duplicate-skill").exists()
 
 
 def test_scan_without_target_environment_prints_warning(tmp_path, monkeypatch):
@@ -1413,7 +1683,7 @@ def test_install_interactive_selection_installs_selected_skill(
     monkeypatch.chdir(project)
 
     with (
-        patch.object(cli, "_select_skills_interactive", lambda skills: skills),
+        patch.object(cli, "_select_skills_interactive", lambda skills, tree: skills),
         patch.object(
             cli,
             "_select_targets_interactive",
@@ -1443,7 +1713,7 @@ def test_default_command_interactive_selection_installs_selected_skill(
     monkeypatch.chdir(project)
 
     with (
-        patch.object(cli, "_select_skills_interactive", lambda skills: skills),
+        patch.object(cli, "_select_skills_interactive", lambda skills, tree: skills),
         patch.object(
             cli,
             "_select_targets_interactive",
@@ -1478,7 +1748,7 @@ def test_default_command_copy_installs_selected_skill_as_directory(
     monkeypatch.chdir(project)
 
     with (
-        patch.object(cli, "_select_skills_interactive", lambda skills: skills),
+        patch.object(cli, "_select_skills_interactive", lambda skills, tree: skills),
         patch.object(
             cli,
             "_select_targets_interactive",
@@ -1513,7 +1783,7 @@ def test_default_command_deduplicates_new_skills_across_targets(
     prompt_counts: list[int] = []
     monkeypatch.chdir(project)
 
-    def select_skills(skills: list[cli.Skill]) -> list[cli.Skill]:
+    def select_skills(skills: list[cli.Skill], tree: PackageTree) -> list[cli.Skill]:
         prompt_counts.append(len(skills))
         return skills
 
@@ -1612,10 +1882,10 @@ def test_filter_installable_skills_skips_collisions(tmp_path):
     first = make_cli_skill(tmp_path / "first", name="duplicate-skill")
     second = make_cli_skill(tmp_path / "second", name="duplicate-skill")
 
-    selected = cli._filter_installable_skills(
+    selected = cli._installable_skills(
         [first, second],
         selected_names=[],
-        include_all=True,
+        collisions=cli._find_collisions([first, second]),
     )
 
     assert selected == []
@@ -1633,11 +1903,6 @@ def test_select_helpers_use_rich_toolkit(monkeypatch, tmp_path, capsys):
         status="up to date",
         skill=skill,
     )
-    monkeypatch.setattr(cli, "_get_rich_toolkit", lambda: FakeToolkit([skill]))
-
-    assert cli._select_skills_interactive([skill]) == [skill]
-    assert "install" in capsys.readouterr().out
-
     monkeypatch.setattr(cli, "_get_rich_toolkit", lambda: FakeToolkit([status]))
 
     assert cli._select_installed_skills_interactive([status]) == [status]

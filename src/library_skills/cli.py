@@ -5,15 +5,16 @@ from pathlib import Path
 from typing import Annotated
 
 import typer
+from rich.text import Text
 from rich_toolkit import RichToolkit
 from rich_toolkit.menu import Menu, Option
 
 from . import ui
 from .deps import (
     get_node_workspace_top_level_deps,
-    get_top_level_deps,
     get_workspace_top_level_deps,
 )
+from .includes import PackageTree
 from .installer import (
     TOOL_SKILL_MARKER,
     TOOL_SKILL_NAME,
@@ -31,6 +32,7 @@ from .installer import (
     list_installed_skills,
     uninstall_skill,
 )
+from .picker import select_skills
 from .python_env import (
     find_node_modules,
     find_project_root,
@@ -40,7 +42,6 @@ from .python_env import (
 from .scanner import (
     ScanResult,
     Skill,
-    _normalize_package_name,
     scan_node_packages,
     scan_python_distributions,
 )
@@ -129,30 +130,54 @@ def _get_project_context(cwd: Path | None = None) -> ProjectContext:
     )
 
 
-def _scan_context(context: ProjectContext) -> ScanResult:
-    result = ScanResult(environment_path=context.target_environment)
+@dataclass
+class ProjectScan:
+    tree: PackageTree
+    skills: list[Skill]
+    candidates: list[Skill]
+    warnings: list[str]
+
+
+def _scan_context(context: ProjectContext, *, include_all: bool = False) -> ProjectScan:
+    if context.workspace is not None or context.node_workspace is not None:
+        pyprojects = list(context.workspace_dependency_files)
+        package_json_files = list(context.node_workspace_dependency_files)
+    else:
+        pyprojects = [context.project_root / "pyproject.toml"]
+        package_json_files = [context.project_root / "package.json"]
+    python_deps = get_workspace_top_level_deps(pyprojects)
+    node_deps = get_node_workspace_top_level_deps(package_json_files, normalize=False)
+    tree = PackageTree()
+    python = ScanResult()
     if context.site_packages_dir is not None:
-        python_result = scan_python_distributions(context.site_packages_dir)
-        result.skills.extend(python_result.skills)
-        result.warnings.extend(python_result.warnings)
+        python = scan_python_distributions(context.site_packages_dir)
+        tree.resolve(python, python_deps or set(), "python")
+    warnings = python.warnings.copy()
     if context.workspace and context.workspace.current_member is not None:
         member_venv = context.workspace.current_member / ".venv"
         if member_venv.exists():
-            result.warnings.append(
+            warnings.append(
                 f"Ignoring member-local .venv in uv workspace: {member_venv}"
             )
+    node = ScanResult()
     if context.node_modules_dir is not None:
-        node_result = scan_node_packages(context.node_modules_dir)
-        result.skills.extend(node_result.skills)
-        result.warnings.extend(node_result.warnings)
+        node = scan_node_packages(context.node_modules_dir)
+        tree.resolve(node, node_deps or set(), "npm")
+        warnings.extend(node.warnings)
     if context.site_packages_dir is None and context.node_modules_dir is None:
-        result.warnings.append(
+        warnings.append(
             "No target Python environment with site-packages or node_modules was "
             "found. Run from a project root after installing dependencies, for "
             "example with 'uv sync' for Python or 'npm install' for Node.js."
         )
-    result.environment_path = context.target_environment
-    return result
+
+    skills = tree.unique_skills(python.skills + node.skills)
+    candidates = skills
+    if not include_all and (python_deps is not None or node_deps is not None):
+        candidates = [skill for skill in skills if tree.owners[skill] in tree.roots]
+    return ProjectScan(
+        tree=tree, skills=skills, candidates=candidates, warnings=warnings
+    )
 
 
 def _print_warnings(warnings: list[str]) -> None:
@@ -224,8 +249,17 @@ def _print_context(context: ProjectContext) -> None:
     ui.print_table(ui.context_table(rows), console=console)
 
 
-def _print_skills_table(skills: list[Skill]) -> None:
+def _print_skills_table(skills: list[Skill], tree: PackageTree) -> None:
     """Print a formatted table of discovered skills."""
+    if tree.includers:
+        for depth, label, skill in tree.rows(skills, show_missing=True):
+            line = Text("  " * depth)
+            line.append(label, style="bold")
+            if skill is not None:
+                line.append(f"  {skill.package_version}  {skill.description}")
+            console.print(line)
+        if skills or tree.missing:
+            return
     if not skills:
         ui.print_message("No skills found in installed packages.", console=console)
         return
@@ -246,47 +280,8 @@ def _print_skills_table(skills: list[Skill]) -> None:
     )
 
 
-def _top_level_skills(
-    *,
-    context: ProjectContext,
-    skills: list[Skill],
-    include_all: bool,
-) -> list[Skill]:
-    """Filter discovered skills to top-level project dependencies by default."""
-    if include_all:
-        return skills
-
-    top_level_deps = get_top_level_deps(context.project_root)
-    if context.workspace is not None:
-        top_level_deps = get_workspace_top_level_deps(
-            list(context.workspace_dependency_files)
-        )
-        if context.node_workspace is not None:
-            node_top_level_deps = get_node_workspace_top_level_deps(
-                list(context.node_workspace_dependency_files)
-            )
-            if node_top_level_deps is not None:
-                top_level_deps = (
-                    node_top_level_deps
-                    if top_level_deps is None
-                    else top_level_deps | node_top_level_deps
-                )
-    elif context.node_workspace is not None:
-        top_level_deps = get_node_workspace_top_level_deps(
-            list(context.node_workspace_dependency_files)
-        )
-    if top_level_deps is None:
-        return skills
-
-    return [
-        skill
-        for skill in skills
-        if _normalize_package_name(skill.package_name) in top_level_deps
-    ]
-
-
 def _scan_json_payload(
-    *, context: ProjectContext, skills: list[Skill], result: ScanResult
+    *, context: ProjectContext, result: ProjectScan
 ) -> dict[str, object]:
     return {
         "project_root": str(context.project_root),
@@ -306,10 +301,19 @@ def _scan_json_payload(
                 "name": skill.name,
                 "description": skill.description,
                 "package": skill.package_name,
+                "roots": sorted(result.tree.skill_roots.get(skill.skill_dir, ())),
                 "version": skill.package_version,
                 "path": str(skill.skill_dir),
             }
-            for skill in skills
+            for skill in result.candidates
+        ],
+        "missing_includes": [
+            {
+                "package": package.name,
+                "ecosystem": package.ecosystem,
+                "included_by": sorted(p.name for p in result.tree.includers[package]),
+            }
+            for package in sorted(result.tree.missing)
         ],
         "warnings": result.warnings,
     }
@@ -327,18 +331,9 @@ def _print_action_header(action: str) -> None:
     ui.print_action_header(action, console=console)
 
 
-def _select_skills_interactive(skills: list[Skill]) -> list[Skill]:
-    """Let the user interactively select which skills to install."""
+def _select_skills_interactive(skills: list[Skill], tree: PackageTree) -> list[Skill]:
     _print_action_header("install")
-    return _get_rich_toolkit().ask(
-        "Select skills to install (press Space to select, Enter to confirm):",
-        options=[
-            Option({"name": f"{skill.name} ({skill.package_name})", "value": skill})
-            for skill in skills
-        ],
-        allow_filtering=True,
-        multiple=True,
-    )
+    return select_skills(skills, tree, console)
 
 
 def _select_targets_interactive(
@@ -409,38 +404,20 @@ def _find_collisions(skills: list[Skill]) -> set[str]:
     return {name for name, count in counts.items() if count > 1}
 
 
-def _deduplicate_skills(skills: list[Skill]) -> list[Skill]:
-    seen: set[Path] = set()
-    unique: list[Skill] = []
-    for skill in skills:
-        key = skill.skill_dir.resolve()
-        if key in seen:
-            continue
-        seen.add(key)
-        unique.append(skill)
-    return unique
-
-
-def _filter_installable_skills(
-    skills: list[Skill],
-    *,
-    selected_names: list[str],
-    include_all: bool,
+def _installable_skills(
+    skills: list[Skill], *, collisions: set[str], selected_names: list[str]
 ) -> list[Skill]:
-    collisions = _find_collisions(skills)
     if collisions:
         ui.print_warning(
             "Skipping colliding skill names: " + ", ".join(sorted(collisions)),
             console=console,
         )
-
-    installable = [skill for skill in skills if skill.name not in collisions]
-    if selected_names:
-        selected = set(selected_names)
-        return [skill for skill in installable if skill.name in selected]
-    if include_all:
-        return installable
-    return []
+    names = set(selected_names)
+    return [
+        skill
+        for skill in skills
+        if skill.name not in collisions and (not names or skill.name in names)
+    ]
 
 
 def _installed_statuses(
@@ -721,10 +698,26 @@ def _sync_tool_skill(
     *,
     targets: list[InstallTarget],
     project_root: Path,
-    check: bool,
-    explicit: bool,
+    requested: bool | None,
+    check: bool = False,
+    interactive: bool = False,
 ) -> tuple[int, bool]:
-    statuses = [inspect_tool_skill(target.path) for target in targets]
+    if requested is False:
+        return 0, False
+    inspect_targets = targets if requested else get_all_target_dirs(project_root)
+    statuses = [inspect_tool_skill(target.path) for target in inspect_targets]
+    if requested is None:
+        missing = [
+            s
+            for s in statuses
+            if s.status == "tool skill: missing" and s.target in targets
+        ]
+        statuses = [s for s in statuses if s.status == "tool skill: stale"]
+        if interactive and missing and _select_tool_skill_interactive():
+            statuses.extend(missing)
+    if not statuses:
+        return 0, False
+    ui.print_line(console=console)
     _print_tool_skill_status_table(statuses, project_root)
 
     drift = [status for status in statuses if status.status != "tool skill: up to date"]
@@ -738,7 +731,7 @@ def _sync_tool_skill(
             install_tool_skill(status.target.path)
         except ToolSkillError as e:
             ui.print_skipped("tool skill", str(e), console=console)
-            failed = failed or explicit
+            failed = True
             continue
         ui.print_result(
             "Copied",
@@ -749,13 +742,6 @@ def _sync_tool_skill(
         )
         changed_count += 1
     return changed_count, failed
-
-
-def _tool_skill_is_missing(targets: list[InstallTarget]) -> bool:
-    return any(
-        inspect_tool_skill(target.path).status == "tool skill: missing"
-        for target in targets
-    )
 
 
 def _sync(
@@ -769,7 +755,7 @@ def _sync(
     tool_skill: bool | None,
 ) -> None:
     context = _get_project_context()
-    result = _scan_context(context)
+    result = _scan_context(context, include_all=include_all or bool(selected_names))
     targets = _sync_target_dirs(
         project_root=context.project_root,
         include_claude=include_claude,
@@ -784,11 +770,7 @@ def _sync(
         ui.print_line(console=console)
 
     collisions = _find_collisions(result.skills)
-    candidate_skills = _top_level_skills(
-        context=context,
-        skills=result.skills,
-        include_all=include_all or bool(selected_names),
-    )
+    candidate_skills = result.candidates
     candidate_skill_names = {skill.name for skill in candidate_skills}
     statuses = _installed_statuses(
         targets=targets,
@@ -812,19 +794,15 @@ def _sync(
         if status.status in {"broken", "outdated", "name mismatch", "orphaned"}
     ]
     if check:
-        if tool_skill:
-            ui.print_line(console=console)
-            _, tool_failed = _sync_tool_skill(
-                targets=get_target_dirs(
-                    context.project_root, include_claude=include_claude
-                ),
-                project_root=context.project_root,
-                check=True,
-                explicit=True,
-            )
-            if tool_failed:
-                raise typer.Exit(1)
-        if drift or collisions:
+        _, tool_failed = _sync_tool_skill(
+            targets=get_target_dirs(
+                context.project_root, include_claude=include_claude
+            ),
+            project_root=context.project_root,
+            requested=tool_skill,
+            check=True,
+        )
+        if drift or collisions or tool_failed:
             raise typer.Exit(1)
         return
 
@@ -836,7 +814,9 @@ def _sync(
         ui.print_message(
             "Select the skills to install, repair, or remove.", console=console
         )
-        ui.print_hint("Only managed symlinks will be changed.", console=console)
+        ui.print_hint(
+            "Repairs and removals apply to managed symlinks.", console=console
+        )
 
     selected_repairs = (
         repairable if yes else _select_statuses_interactive(repairable, action="repair")
@@ -851,11 +831,10 @@ def _sync(
         ui.print_line(console=console)
         _remove_selected(statuses=selected_removals, project_root=context.project_root)
 
-    selected = _filter_installable_skills(
-        candidate_skills,
-        selected_names=selected_names,
-        include_all=include_all,
+    installable = _installable_skills(
+        candidate_skills, collisions=collisions, selected_names=selected_names
     )
+    selected = installable if include_all or selected_names else []
     if (
         not selected
         and not yes
@@ -869,9 +848,10 @@ def _sync(
             if status.status == "new" and status.skill is not None
         ]
         if new_skills:
-            selected = _select_skills_interactive(_deduplicate_skills(new_skills))
+            selected = _select_skills_interactive(
+                result.tree.unique_skills(new_skills), result.tree
+            )
 
-    tool_skill_changes = 0
     if selected:
         targets = _select_install_targets(
             project_root=context.project_root,
@@ -880,35 +860,26 @@ def _sync(
         )
         if not targets:
             ui.print_message("No installation targets selected.", console=console)
-            return
-        ui.print_line(console=console)
-        installed_count = _install_selected(
-            skills=selected,
-            targets=targets,
-            project_root=context.project_root,
-            copy=copy,
-        )
-        ui.print_line(console=console)
-        ui.print_summary({"installed skill targets": installed_count}, console=console)
-    if tool_skill is True:
-        ui.print_line(console=console)
-        tool_skill_changes, tool_failed = _sync_tool_skill(
-            targets=targets,
-            project_root=context.project_root,
-            check=False,
-            explicit=True,
-        )
-        if tool_failed:
-            raise typer.Exit(1)
-    elif tool_skill is None and not yes and _tool_skill_is_missing(targets):
-        if _select_tool_skill_interactive():
+        else:
             ui.print_line(console=console)
-            tool_skill_changes, _ = _sync_tool_skill(
+            installed_count = _install_selected(
+                skills=selected,
                 targets=targets,
                 project_root=context.project_root,
-                check=False,
-                explicit=False,
+                copy=copy,
             )
+            ui.print_line(console=console)
+            ui.print_summary(
+                {"installed skill targets": installed_count}, console=console
+            )
+    tool_skill_changes, tool_failed = _sync_tool_skill(
+        targets=targets,
+        project_root=context.project_root,
+        requested=tool_skill,
+        interactive=not yes,
+    )
+    if tool_failed:
+        raise typer.Exit(1)
     if (
         not selected_repairs
         and not selected_removals
@@ -978,14 +949,9 @@ def scan(
 ) -> None:
     """Discover skills in installed packages."""
     context = _get_project_context()
-    result = _scan_context(context)
-    skills = _top_level_skills(
-        context=context,
-        skills=result.skills,
-        include_all=include_all,
-    )
+    result = _scan_context(context, include_all=include_all)
     if json_output:
-        payload = _scan_json_payload(context=context, skills=skills, result=result)
+        payload = _scan_json_payload(context=context, result=result)
         print(json.dumps(payload, indent=2))
         return
 
@@ -994,7 +960,7 @@ def scan(
     _print_warnings(result.warnings)
     if result.warnings:
         ui.print_line(console=console)
-    _print_skills_table(skills)
+    _print_skills_table(result.candidates, result.tree)
 
 
 @app.command("list")
@@ -1017,19 +983,14 @@ def list_cmd(
 ) -> None:
     """List discovered or currently installed skills."""
     context = _get_project_context()
-    result = _scan_context(context)
-    skills = _top_level_skills(
-        context=context,
-        skills=result.skills,
-        include_all=include_all,
-    )
+    result = _scan_context(context, include_all=include_all)
     targets = get_existing_target_dirs(
         context.project_root, include_claude=include_claude
     )
     statuses = _installed_statuses(targets=targets, skills=result.skills)
 
     if json_output:
-        payload = _scan_json_payload(context=context, skills=skills, result=result)
+        payload = _scan_json_payload(context=context, result=result)
         payload.update(
             {
                 "installed": [
@@ -1052,11 +1013,12 @@ def list_cmd(
     if installed:
         _print_installed_skills_table(statuses, context.project_root)
     else:
-        _print_skills_table(skills)
+        _print_skills_table(result.candidates, result.tree)
 
 
 @app.command()
 def install(
+    ctx: typer.Context,
     include_claude: Annotated[
         bool,
         typer.Option(
@@ -1083,21 +1045,16 @@ def install(
 ) -> None:
     """Install skills from installed packages."""
     context = _get_project_context()
-    result = _scan_context(context)
-    skills = _top_level_skills(
-        context=context,
-        skills=result.skills,
-        include_all=include_all or bool(selected_names),
-    )
-
+    result = _scan_context(context, include_all=include_all or bool(selected_names))
     _print_warnings(result.warnings)
-    selected = _filter_installable_skills(
-        skills,
+    skills = _installable_skills(
+        result.candidates,
+        collisions=_find_collisions(result.skills),
         selected_names=selected_names or [],
-        include_all=include_all,
     )
-    if not selected and not yes:
-        selected = _select_skills_interactive(skills)
+    selected = skills if selected_names or include_all else []
+    if skills and not selected_names and not include_all and not yes:
+        selected = _select_skills_interactive(skills, result.tree)
 
     if not selected:
         ui.print_message("No skills selected.", console=console)
@@ -1117,6 +1074,13 @@ def install(
     )
     ui.print_line(console=console)
     ui.print_summary({"installed skill targets": installed_count}, console=console)
+    _, tool_failed = _sync_tool_skill(
+        targets=targets,
+        project_root=context.project_root,
+        requested=ctx.find_root().params.get("tool_skill"),
+    )
+    if tool_failed:
+        raise typer.Exit(1)
 
 
 @app.command()
@@ -1137,7 +1101,7 @@ def remove(
 ) -> None:
     """Remove installed symlinked skills."""
     context = _get_project_context()
-    result = _scan_context(context)
+    result = _scan_context(context, include_all=True)
     targets = get_existing_target_dirs(
         context.project_root, include_claude=include_claude
     )

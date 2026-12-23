@@ -1,7 +1,9 @@
 import csv
 import json
+import os
 import re
-from dataclasses import dataclass, field
+from collections.abc import Iterator
+from dataclasses import dataclass, field, replace
 from email.parser import Parser
 from pathlib import Path, PurePosixPath
 from urllib.parse import urlparse
@@ -29,10 +31,32 @@ class ScanResult:
     skills: list[Skill] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
     environment_path: Path | None = None
+    # An empty set records an installed package with no include declaration.
+    config_paths: dict[str, set[Path]] = field(default_factory=dict)
 
 
 _SKILL_NAME_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$")
 _DEPENDENCY_DIR_NAMES = {"node_modules", "site-packages"}
+_CONFIG_PATH = ".agents/library-skills.json"
+
+
+def _read_package_includes(path: Path, warnings: list[str]) -> set[str]:
+    try:
+        config = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        warnings.append(f"{path}: could not read config ({exc})")
+        return set()
+
+    if not isinstance(config, dict):
+        warnings.append(f"{path}: expected a JSON object")
+        return set()
+    include = config.get("include", [])
+    if not isinstance(include, list) or not all(
+        isinstance(name, str) and name.strip() for name in include
+    ):
+        warnings.append(f"{path}: 'include' must be a list of package names")
+        return set()
+    return {name.strip() for name in include}
 
 
 def scan_python_distributions(site_packages: Path) -> ScanResult:
@@ -55,26 +79,43 @@ def scan_python_distributions(site_packages: Path) -> ScanResult:
             )
             continue
 
+        config_paths: set[Path] = set()
         found = _scan_distribution_records(
             site_packages=site_packages,
             dist_info=dist_info,
             package_name=dist.name,
             package_version=dist.version,
             seen_skill_dirs=seen_skill_dirs,
+            config_paths=config_paths,
         )
         result.skills.extend(found.skills)
         result.warnings.extend(found.warnings)
 
-        if not found.skills:
-            fallback = _scan_editable_direct_url(
-                dist_info=dist_info,
-                site_packages=site_packages,
-                package_name=dist.name,
-                package_version=dist.version,
-                seen_skill_dirs=seen_skill_dirs,
-            )
-            result.skills.extend(fallback.skills)
-            result.warnings.extend(fallback.warnings)
+        if found.skills and config_paths:
+            source_root = None
+        else:
+            source_root = _read_editable_source_root(dist_info)
+        if source_root is not None:
+            agents_dirs = list(_editable_agents_dirs(source_root, site_packages))
+            if not found.skills:
+                fallback = _scan_editable_skills(
+                    source_root=source_root,
+                    agents_dirs=agents_dirs,
+                    site_packages=site_packages,
+                    package_name=dist.name,
+                    package_version=dist.version,
+                    seen_skill_dirs=seen_skill_dirs,
+                )
+                result.skills.extend(fallback.skills)
+                result.warnings.extend(fallback.warnings)
+            if not config_paths:
+                for agents in agents_dirs:
+                    config = agents / "library-skills.json"
+                    if config.is_file() and _is_owned_editable_path(
+                        config.resolve(), source_root, site_packages
+                    ):
+                        config_paths.add(config)
+        result.config_paths.setdefault(dist.name, set()).update(config_paths)
 
     return result
 
@@ -82,7 +123,7 @@ def scan_python_distributions(site_packages: Path) -> ScanResult:
 def scan_node_packages(node_modules: Path) -> ScanResult:
     """Scan Node.js packages in node_modules for bundled skills."""
     result = ScanResult()
-    seen_skill_dirs: set[Path] = set()
+    by_source: dict[Path, Skill | None] = {}
 
     if not node_modules.is_dir():
         result.warnings.append(f"node_modules directory not found: {node_modules}")
@@ -94,18 +135,33 @@ def scan_node_packages(node_modules: Path) -> ScanResult:
             result.warnings.append(f"Skipping invalid package metadata: {package_root}")
             continue
 
+        package_name = package_root.relative_to(node_modules).as_posix()
+        configs = result.config_paths.setdefault(package_name, set())
+        config_path = package_root / _CONFIG_PATH
+        if config_path.is_file():
+            configs.add(config_path)
+
         for skill_md in sorted(package_root.glob(".agents/skills/*/SKILL.md")):
             skill_dir = skill_md.parent.resolve()
-            if skill_dir in seen_skill_dirs:
+            if skill_dir in by_source:
+                existing = by_source[skill_dir]
+                if existing and existing.package_name != package_name:
+                    result.skills.append(
+                        replace(
+                            existing,
+                            package_name=package_name,
+                            package_version=package_info.version,
+                        )
+                    )
                 continue
-            seen_skill_dirs.add(skill_dir)
 
             skill, warning = _load_skill(
                 skill_dir=skill_dir,
                 skill_md=skill_md.resolve(),
-                package_name=package_info.name,
+                package_name=package_name,
                 package_version=package_info.version,
             )
+            by_source[skill_dir] = skill
             if skill:
                 result.skills.append(skill)
             elif warning:
@@ -176,6 +232,7 @@ def _scan_distribution_records(
     package_name: str,
     package_version: str,
     seen_skill_dirs: set[Path],
+    config_paths: set[Path],
 ) -> ScanResult:
     result = ScanResult()
     record_path = dist_info / "RECORD"
@@ -189,6 +246,11 @@ def _scan_distribution_records(
             if not row:
                 continue
             installed_path = row[0]
+            if installed_path == _CONFIG_PATH or installed_path.endswith(
+                "/" + _CONFIG_PATH
+            ):
+                config_paths.add(site_packages / installed_path)
+                continue
             if not _is_skill_file_record(installed_path):
                 continue
 
@@ -226,29 +288,50 @@ def _is_skill_file_record(installed_path: str) -> bool:
     return False
 
 
-def _scan_editable_direct_url(
+def _editable_agents_dirs(source_root: Path, site_packages: Path) -> Iterator[Path]:
+    for root, dirs, _files in os.walk(source_root):
+        directory = Path(root)
+        # A checkout can also contain workspace members and their dependencies.
+        if directory != source_root and (
+            directory == site_packages
+            or (directory / "pyproject.toml").is_file()
+            or (directory / "pyvenv.cfg").is_file()
+        ):
+            dirs.clear()
+            continue
+        if ".agents" in dirs:
+            yield directory / ".agents"
+        dirs[:] = [
+            name
+            for name in dirs
+            if not name.startswith(".") and name not in _DEPENDENCY_DIR_NAMES
+        ]
+
+
+def _is_owned_editable_path(
+    resolved_path: Path, source_root: Path, site_packages: Path
+) -> bool:
+    return resolved_path.is_relative_to(
+        source_root
+    ) and not resolved_path.is_relative_to(site_packages.resolve())
+
+
+def _scan_editable_skills(
     *,
-    dist_info: Path,
-    site_packages: Path | None = None,
+    source_root: Path,
+    agents_dirs: list[Path],
+    site_packages: Path,
     package_name: str,
     package_version: str,
     seen_skill_dirs: set[Path],
 ) -> ScanResult:
     result = ScanResult()
 
-    source_root = _read_editable_source_root(dist_info)
-    if source_root is None:
-        return result
-
-    for skill_md in sorted(source_root.rglob(".agents/skills/*/SKILL.md")):
-        if _is_in_hidden_or_dependency_dir(skill_md.relative_to(source_root)):
-            continue
+    for skill_md in sorted(
+        path for agents in agents_dirs for path in agents.glob("skills/*/SKILL.md")
+    ):
         resolved_skill_md = skill_md.resolve()
-        if not _is_relative_to(resolved_skill_md, source_root):
-            continue
-        if site_packages is not None and _is_relative_to(
-            resolved_skill_md, site_packages
-        ):
+        if not _is_owned_editable_path(resolved_skill_md, source_root, site_packages):
             continue
 
         skill_dir = resolved_skill_md.parent
@@ -268,14 +351,6 @@ def _scan_editable_direct_url(
             result.warnings.append(warning)
 
     return result
-
-
-def _is_in_hidden_or_dependency_dir(relative_skill_md: Path) -> bool:
-    # Skip the .agents/skills/<name>/SKILL.md tail, it is hidden by design.
-    return any(
-        part.startswith(".") or part in _DEPENDENCY_DIR_NAMES
-        for part in relative_skill_md.parts[:-4]
-    )
 
 
 def _read_editable_source_root(dist_info: Path) -> Path | None:
@@ -305,14 +380,6 @@ def _read_editable_source_root(dist_info: Path) -> Path | None:
     if source_root.is_dir():
         return source_root
     return None
-
-
-def _is_relative_to(path: Path, parent: Path) -> bool:
-    try:
-        path.relative_to(parent.resolve())
-    except ValueError:
-        return False
-    return True
 
 
 def _load_skill(
