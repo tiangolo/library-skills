@@ -36,6 +36,7 @@ class ScanResult:
 
 
 _SKILL_NAME_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$")
+_DEPENDENCY_DIR_NAMES = {"node_modules", "site-packages"}
 _CONFIG_PATH = ".agents/library-skills.json"
 
 
@@ -301,7 +302,9 @@ def _editable_agents_dirs(source_root: Path, site_packages: Path) -> Iterator[Pa
         if ".agents" in dirs:
             yield directory / ".agents"
         dirs[:] = [
-            name for name in dirs if not name.startswith(".") and name != "node_modules"
+            name
+            for name in dirs
+            if not name.startswith(".") and name not in _DEPENDENCY_DIR_NAMES
         ]
 
 

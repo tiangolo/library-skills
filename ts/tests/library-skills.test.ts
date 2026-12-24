@@ -346,6 +346,49 @@ test("does not attribute nested site-packages skills to editable packages", () =
   expect(result.skills[0]?.packageName).toBe("fastapi");
 });
 
+test("skips editable skills in hidden and dependency directories", () => {
+  const sitePackages = tempDir();
+  const sourceRoot = tempDir();
+  const editableSkill = writeSkill(
+    join(sourceRoot, "demo_pkg", ".agents", "skills", "editable"),
+    "editable",
+    "Editable package skill.",
+  );
+  writeSkill(
+    join(sourceRoot, "node_modules", "node-pkg", ".agents", "skills", "node-skill"),
+    "node-skill",
+    "Node skill.",
+  );
+  writeSkill(
+    join(sourceRoot, ".claude", "worktrees", "copy", "demo_pkg", ".agents", "skills", "editable"),
+    "editable",
+    "Editable package skill.",
+  );
+  writeSkill(
+    join(sourceRoot, "env", "lib", "python3.12", "site-packages", "dep", ".agents", "skills", "dep-skill"),
+    "dep-skill",
+    "Dependency skill.",
+  );
+  const distInfo = writeDistribution({
+    sitePackages,
+    distInfoName: "editable_pkg-1.0.0.dist-info",
+    packageName: "editable-pkg",
+    version: "1.0.0",
+    records: [],
+  });
+  writeFileSync(
+    join(distInfo, "direct_url.json"),
+    JSON.stringify({ dir_info: { editable: true }, url: pathToFileURL(sourceRoot).href }),
+  );
+
+  const result = scanPythonDistributions(sitePackages);
+
+  expect(result.warnings).toEqual([]);
+  expect(result.skills.map((skill) => skill.skillDir)).toEqual([
+    realpathSync(editableSkill),
+  ]);
+});
+
 test("scanner helpers parse CSV and normalize package names", () => {
   expect(scannerTesting.isSkillFileRecord("pkg/.agents/skills/demo/SKILL.md")).toBe(true);
   expect(scannerTesting.isSkillFileRecord("pkg/.agents/other/demo/SKILL.md")).toBe(false);

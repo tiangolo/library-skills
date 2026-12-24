@@ -46,6 +46,7 @@ interface DistributionInfo {
 }
 
 const SKILL_NAME_RE = /^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$/;
+const DEPENDENCY_DIR_NAMES = new Set(["node_modules", "site-packages"]);
 
 export function scanPythonDistributions(sitePackages: string): PackageScan {
 	const result: PackageScan = { skills: [], warnings: [], configPaths: new Map() };
@@ -446,7 +447,9 @@ function editableAgentsDirs(sourceRoot: string, sitePackages: string): string[] 
 			if (entry.name === ".agents" && isDirectory(path)) {
 				agentsDirs.push(path);
 			} else if (
-				entry.isDirectory() && !entry.name.startsWith(".") && entry.name !== "node_modules"
+				entry.isDirectory() &&
+				!entry.name.startsWith(".") &&
+				!DEPENDENCY_DIR_NAMES.has(entry.name)
 			) {
 				pending.push(path);
 			}
