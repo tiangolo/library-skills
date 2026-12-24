@@ -2,6 +2,8 @@
 
 ## Latest Changes
 
+## 0.0.23 (2026-12-24)
+
 ### Fixes
 
 * 🐛 Fix virtual environment discovery to match PEP 832. PR [#254](https://github.com/tiangolo/library-skills/pull/254) by [@tiangolo](https://github.com/tiangolo).
