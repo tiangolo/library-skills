@@ -1,5 +1,7 @@
 from pathlib import Path
 
+import pytest
+
 from library_skills.python_env import (
     find_node_modules,
     find_project_root,
@@ -112,16 +114,31 @@ members = ["packages/*"]
     assert find_venv(member) is None
 
 
-def test_find_venv_supports_pep_832_redirect_file(monkeypatch, tmp_path):
+@pytest.mark.parametrize("ending", [b"", b"\n", b"\r\n"])
+def test_find_venv_supports_pep_832_redirect_file(monkeypatch, tmp_path, ending):
     project = tmp_path / "project"
     nested = project / "src" / "pkg"
     nested.mkdir(parents=True)
-    venv = make_venv(tmp_path / "envs" / "project")
-    (project / ".venv").write_text("../envs/project\nignored\n", encoding="utf-8")
+    make_venv(tmp_path / ".venv")
+    venv = make_venv(tmp_path / "envs" / "my project")
+    (project / ".venv").write_bytes(b"../envs/my project" + ending)
     clear_python_env_vars(monkeypatch)
 
     assert find_project_root(nested) == project
     assert find_venv(nested) == venv
+
+
+def test_find_venv_resolves_redirect_relative_to_physical_file(monkeypatch, tmp_path):
+    project = tmp_path / "project"
+    make_venv(project / "env")
+    venv = make_venv(tmp_path / "shared" / "env")
+    redirect = tmp_path / "shared" / "current"
+    redirect.write_bytes(b"env\n")
+    (project / ".venv").symlink_to(redirect)
+    clear_python_env_vars(monkeypatch)
+
+    assert find_project_root(project) == project
+    assert find_venv(project) == venv
 
 
 def test_find_venv_supports_absolute_pep_832_redirect_file(monkeypatch, tmp_path):
@@ -134,17 +151,34 @@ def test_find_venv_supports_absolute_pep_832_redirect_file(monkeypatch, tmp_path
     assert find_venv(project) == venv
 
 
-def test_find_venv_ignores_invalid_pep_832_redirect_file(monkeypatch, tmp_path):
+@pytest.mark.parametrize(
+    "content",
+    [
+        b"missing\n",
+        b"pkg\n",
+        b" env\n",
+        b"",
+        b"\n",
+        b"\r\n",
+        b"env\nignored\n",
+        b"env\r\n\r\n",
+        b"env\r",
+        b"env\0",
+        b"\xef\xbb\xbfenv",
+        b"\xffenv",
+    ],
+)
+def test_find_venv_rejects_invalid_pep_832_redirect_file(
+    monkeypatch, tmp_path, content
+):
     project = tmp_path / "project"
     nested = project / "pkg"
     nested.mkdir(parents=True)
-    (project / ".venv").write_text("missing\n", encoding="utf-8")
+    make_venv(project / "env")
+    make_venv(project / "\ufeffenv")
+    (project / ".venv").write_bytes(content)
     clear_python_env_vars(monkeypatch)
 
-    assert find_project_root(nested) is None
-    assert find_venv(nested) is None
-
-    (project / ".venv").write_text("", encoding="utf-8")
     assert find_project_root(nested) is None
     assert find_venv(nested) is None
 
@@ -160,12 +194,13 @@ def test_find_venv_ignores_invalid_pep_832_entries(monkeypatch, tmp_path):
     assert find_venv(nested) is None
 
     (project / ".venv").rmdir()
+    make_venv(project / "env")
     (project / ".venv").write_text("env\n", encoding="utf-8")
 
-    def read_text(self: Path, *args, **kwargs) -> str:
+    def read_bytes(self: Path) -> bytes:
         raise OSError
 
-    monkeypatch.setattr(Path, "read_text", read_text)
+    monkeypatch.setattr(Path, "read_bytes", read_bytes)
     assert find_project_root(nested) is None
     assert find_venv(nested) is None
 
@@ -180,7 +215,7 @@ def test_find_venv_ignores_virtual_env_outside_project(monkeypatch, tmp_path):
     assert find_venv(project) is None
 
 
-def test_find_venv_uses_virtual_env_inside_project(monkeypatch, tmp_path):
+def test_find_venv_prefers_active_project_env_over_dot_venv(monkeypatch, tmp_path):
     project = tmp_path / "project"
     nested = project / "src"
     nested.mkdir(parents=True)
@@ -188,6 +223,7 @@ def test_find_venv_uses_virtual_env_inside_project(monkeypatch, tmp_path):
         "[project]\nname = 'demo'\n", encoding="utf-8"
     )
     virtual_env = make_venv(project / "env")
+    make_venv(project / ".venv")
     clear_python_env_vars(monkeypatch)
     monkeypatch.setenv("VIRTUAL_ENV", str(virtual_env))
 

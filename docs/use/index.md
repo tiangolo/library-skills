@@ -31,7 +31,7 @@ If you want to learn more, continue reading.
 This command will:
 
 * Check the **dependencies** you have defined, in `pyproject.toml` or `package.json`.
-* Scan your project installation **environment**, e.g. a `.venv` directory or PEP 832 `.venv` redirect file in Python, or `node_modules` in Node.js.
+* Scan your project installation **environment**, e.g. a `.venv` directory or [PEP 832](https://peps.python.org/pep-0832/) `.venv` redirect file in Python, or `node_modules` in Node.js.
 * Find the **skills** offered by your direct dependencies, including those they reference in other installed packages.
 * Show the current skill installation status, including skills to install, repair, remove, or skip.
 * Ask you which managed skill symlinks you want to **repair** or **remove**.

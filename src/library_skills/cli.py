@@ -70,6 +70,7 @@ class ProjectContext:
     target_environment: Path | None
     site_packages_dir: Path | None
     node_modules_dir: Path | None
+    environment_warnings: tuple[str, ...] = ()
     workspace: UvWorkspace | None = None
     node_workspace: NodeWorkspace | None = None
     workspace_dependency_files: tuple[Path, ...] = ()
@@ -111,7 +112,8 @@ def _get_project_context(cwd: Path | None = None) -> ProjectContext:
         if node_workspace is not None
         else ()
     )
-    target_environment = find_venv(cwd)
+    environment_warnings: list[str] = []
+    target_environment = find_venv(cwd, warnings=environment_warnings)
     site_packages_dir = (
         get_site_packages_dir(target_environment) if target_environment else None
     )
@@ -120,6 +122,7 @@ def _get_project_context(cwd: Path | None = None) -> ProjectContext:
         cwd=cwd,
         project_root=project_root,
         target_environment=target_environment,
+        environment_warnings=tuple(environment_warnings),
         site_packages_dir=site_packages_dir,
         node_modules_dir=node_modules_dir,
         workspace=workspace,
@@ -152,7 +155,7 @@ def _scan_context(context: ProjectContext, *, include_all: bool = False) -> Proj
     if context.site_packages_dir is not None:
         python = scan_python_distributions(context.site_packages_dir)
         tree.resolve(python, python_deps or set(), "python")
-    warnings = python.warnings.copy()
+    warnings = [*context.environment_warnings, *python.warnings]
     if context.workspace and context.workspace.current_member is not None:
         member_venv = context.workspace.current_member / ".venv"
         if member_venv.exists():
