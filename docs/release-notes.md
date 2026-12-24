@@ -2,6 +2,10 @@
 
 ## Latest Changes
 
+### Fixes
+
+* 🐛 Fix virtual environment discovery to match PEP 832. PR [#254](https://github.com/tiangolo/library-skills/pull/254) by [@tiangolo](https://github.com/tiangolo).
+
 ### Internal
 
 * 🔨 Get rid of `pull_request_target` trigger in GH workflows. PR [#249](https://github.com/tiangolo/library-skills/pull/249) by [@YuriiMotov](https://github.com/YuriiMotov).
