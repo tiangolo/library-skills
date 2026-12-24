@@ -5,6 +5,7 @@ import {
   mkdirSync,
   readFileSync,
   readlinkSync,
+  realpathSync,
   rmSync,
   symlinkSync,
   unlinkSync,
@@ -817,35 +818,69 @@ test("resolves project virtualenvs and site-packages", () => {
   expect(findNodeModules(fileMarkerNested)).toBeNull();
 });
 
-test("supports PEP 832 .venv redirect files", () => {
-  const project = tempDir();
+test.each(["", "\n", "\r\n"])("supports PEP 832 redirects ending in %j", (ending) => {
+  const root = realpathSync(tempDir());
+  const project = join(root, "project");
   const nested = join(project, "src", "pkg");
-  const relativeVenv = join(dirname(project), "envs", "project");
+  const relativeVenv = join(root, "envs", "my project");
   mkdirSync(nested, { recursive: true });
+  mkdirSync(join(root, ".venv"));
+  writeFileSync(join(root, ".venv", "pyvenv.cfg"), "");
   mkdirSync(relativeVenv, { recursive: true });
   writeFileSync(join(relativeVenv, "pyvenv.cfg"), "");
-  writeFileSync(join(project, ".venv"), "../envs/project\r\nignored\n");
+  writeFileSync(join(project, ".venv"), "../envs/my project" + ending);
 
   expect(findProjectRoot(nested)).toBe(project);
   expect(findVenv(nested)).toBe(relativeVenv);
+});
 
+test("resolves PEP 832 redirects relative to the physical file", () => {
+  const project = tempDir();
+  const shared = realpathSync(tempDir());
+  for (const root of [project, shared]) {
+    mkdirSync(join(root, "env"));
+    writeFileSync(join(root, "env", "pyvenv.cfg"), "");
+  }
+  writeFileSync(join(shared, "current"), "env\n");
+  symlinkSync(join(shared, "current"), join(project, ".venv"), "file");
+
+  expect(findProjectRoot(project)).toBe(project);
+  expect(findVenv(project)).toBe(join(shared, "env"));
+});
+
+test("supports absolute PEP 832 redirects", () => {
   const absoluteProject = tempDir();
   const absoluteVenv = join(tempDir(), "env");
   mkdirSync(absoluteVenv, { recursive: true });
   writeFileSync(join(absoluteVenv, "pyvenv.cfg"), "");
   writeFileSync(join(absoluteProject, ".venv"), absoluteVenv);
   expect(findVenv(absoluteProject)).toBe(absoluteVenv);
+});
 
-  const invalidProject = tempDir();
-  const invalidNested = join(invalidProject, "pkg");
-  mkdirSync(invalidNested, { recursive: true });
-  writeFileSync(join(invalidProject, ".venv"), "missing\n");
-  expect(findProjectRoot(invalidNested)).toBeNull();
-  expect(findVenv(invalidNested)).toBeNull();
+test.each([
+  "missing\n",
+  "pkg\n",
+  " env\n",
+  "",
+  "\n",
+  "\r\n",
+  "env\nignored\n",
+  "env\r\n\r\n",
+  "env\r",
+  "env\0",
+  "\ufeffenv",
+  Buffer.from("\xffenv", "latin1"),
+])("rejects invalid PEP 832 redirects containing %j", (content) => {
+  const project = tempDir();
+  mkdirSync(join(project, "pkg"));
+  for (const name of ["env", "\ufeffenv", "\ufffdenv"]) {
+    mkdirSync(join(project, name));
+    writeFileSync(join(project, name, "pyvenv.cfg"), "");
+  }
+  writeFileSync(join(project, ".venv"), content);
 
-  writeFileSync(join(invalidProject, ".venv"), "");
-  expect(findProjectRoot(invalidNested)).toBeNull();
-  expect(findVenv(invalidNested)).toBeNull();
+  expect(findProjectRoot(project)).toBeNull();
+  expect(findVenv(project)).toBeNull();
 });
 
 test("handles alternate and missing Python environment discovery paths", () => {
@@ -894,14 +929,19 @@ test("handles alternate and missing Python environment discovery paths", () => {
   expect(getSitePackagesDir(tempDir())).toBeNull();
 });
 
-test("honors UV_PROJECT_ENVIRONMENT before local .venv", () => {
+test("honors UV_PROJECT_ENVIRONMENT before an active project env and .venv", () => {
   const project = tempDir();
   const uvEnv = join(project, ".custom-env");
-  mkdirSync(uvEnv, { recursive: true });
+  const active = join(project, "active");
+  for (const path of [uvEnv, active, join(project, ".venv")]) {
+    mkdirSync(path);
+    writeFileSync(join(path, "pyvenv.cfg"), "");
+  }
   writeFileSync(join(project, "pyproject.toml"), "[project]\nname = 'demo'\n");
-  writeFileSync(join(uvEnv, "pyvenv.cfg"), "");
-  process.env["UV_PROJECT_ENVIRONMENT"] = ".custom-env";
+  process.env["VIRTUAL_ENV"] = active;
+  expect(findVenv(project)).toBe(active);
 
+  process.env["UV_PROJECT_ENVIRONMENT"] = ".custom-env";
   expect(findVenv(project)).toBe(uvEnv);
 });
 
@@ -1122,6 +1162,22 @@ test("CLI scan defaults to top-level project dependencies", async () => {
   expect(log).toHaveBeenCalledWith(expect.stringContaining("node-skill"));
   expect(log).toHaveBeenCalledWith(expect.stringContaining("@scope/node-pkg"));
   expect(log).not.toHaveBeenCalledWith(expect.stringContaining("transitive-node-skill"));
+});
+
+test("CLI scan warns before falling back to the parent .venv", async () => {
+  const project = realpathSync(writeProjectWithTopLevelAndTransitiveSkills());
+  const nested = join(project, "src");
+  mkdirSync(nested);
+  const redirect = join(nested, ".venv");
+  writeFileSync(redirect, "../.venv\nignored\n");
+  process.chdir(nested);
+  const { log } = mockConsole();
+
+  await createProgram().parseAsync(["node", "library-skills", "scan", "--json"]);
+
+  const scan = JSON.parse(String(log.mock.lastCall?.[0]));
+  expect(scan.target_environment).toBe(join(project, ".venv"));
+  expect(scan.warnings).toEqual([expect.stringContaining(redirect)]);
 });
 
 test("CLI scan in uv workspace member uses workspace venv and member deps", async () => {

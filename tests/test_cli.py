@@ -1618,6 +1618,23 @@ def test_check_exits_non_zero_for_colliding_skill_names(tmp_path, monkeypatch):
     assert not (project / ".agents" / "skills" / "duplicate-skill").exists()
 
 
+def test_scan_warns_before_falling_back_to_parent_venv(tmp_path, monkeypatch):
+    project = write_project(tmp_path, dependencies=[])
+    nested = project / "src"
+    nested.mkdir()
+    redirect = nested / ".venv"
+    redirect.write_bytes(b"../.venv\nignored\n")
+    monkeypatch.chdir(nested)
+
+    result = runner.invoke(app, ["scan", "--json"])
+
+    assert result.exit_code == 0
+    payload = json.loads(result.output)
+    assert payload["target_environment"] == str(project / ".venv")
+    (warning,) = payload["warnings"]
+    assert str(redirect) in warning
+
+
 def test_scan_without_target_environment_prints_warning(tmp_path, monkeypatch):
     project = tmp_path / "project"
     project.mkdir()

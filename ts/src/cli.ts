@@ -52,6 +52,7 @@ interface ProjectContext {
 	cwd: string;
 	projectRoot: string;
 	targetEnvironment: string | null;
+	environmentWarnings: string[];
 	sitePackagesDir: string | null;
 	nodeModulesDir: string | null;
 	workspace: UvWorkspace | null;
@@ -120,7 +121,8 @@ function getProjectContext(cwd = process.cwd()): ProjectContext {
 		workspace === null ? [] : workspaceDependencyFiles(workspace);
 	const nodeWorkspaceFiles =
 		nodeWorkspace === null ? [] : nodeWorkspaceDependencyFiles(nodeWorkspace);
-	const targetEnvironment = findVenv(cwd);
+	const environmentWarnings: string[] = [];
+	const targetEnvironment = findVenv(cwd, environmentWarnings);
 	const sitePackagesDir =
 		targetEnvironment === null ? null : getSitePackagesDir(targetEnvironment);
 	const nodeModulesDir = findNodeModules(cwd);
@@ -128,6 +130,7 @@ function getProjectContext(cwd = process.cwd()): ProjectContext {
 		cwd,
 		projectRoot,
 		targetEnvironment,
+		environmentWarnings,
 		sitePackagesDir,
 		nodeModulesDir,
 		workspace,
@@ -156,7 +159,7 @@ function scanContext(context: ProjectContext, includeAll = false): ProjectScan {
 	);
 	const tree = new PackageTree();
 	const skills: Skill[] = [];
-	const warnings: string[] = [];
+	const warnings = [...context.environmentWarnings];
 	if (context.sitePackagesDir !== null) {
 		const python = scanPythonDistributions(context.sitePackagesDir);
 		tree.resolve(python, pythonDeps, "python");
