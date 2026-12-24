@@ -62,6 +62,24 @@ If you are using Claude Code, select `.claude/skills` when asked for installatio
 
 ///
 
+## Conan 2
+
+Library Skills can also discover skills from Conan 2 recipe exports in the local cache:
+
+```bash
+uvx library-skills --conan
+```
+
+or:
+
+```bash
+npx library-skills --conan
+```
+
+Conan recipes bundle skills at `.agents/skills/<skill-name>/SKILL.md` and export the `.agents` directory in the recipe, for example with `exports = ".agents/*"`. Direct requirements, tool requirements, test requirements, and Python requirements are discovered; add `--all` for transitive dependencies.
+
+The Conan integration requires the Conan 2 CLI on `PATH`, uses the resolved recipe exports from the local cache, and does not require binary packages to be built. See the [Conan usage documentation](https://library-skills.io/use/#conan-2) and the [recipe packaging documentation](https://library-skills.io/create/#in-conan-2) for root exports, profiles, lockfiles, options, and security considerations.
+
 ## Why Library Skills
 
 <abbr title="Large Language Models">LLMs</abbr> are great at helping you code, but are trained on data that existed until a certain point in time, which in the end, is always **old data**.

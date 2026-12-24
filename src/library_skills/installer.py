@@ -1,7 +1,7 @@
 import json
 import os
 import shutil
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from importlib import metadata, resources
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -110,6 +110,90 @@ class InstallError(Exception):
 
 class ToolSkillError(Exception):
     """Raised when the tool skill cannot be managed safely."""
+
+
+class ConanLinkError(Exception):
+    """Raised when the Conan link provenance record cannot be used safely."""
+
+
+CONAN_LINKS_FILE = ".agents/.library-skills-conan.json"
+
+
+def _link_target(link: Path) -> str:
+    return os.path.abspath(os.path.join(link.parent, os.readlink(link)))
+
+
+@dataclass
+class ConanLinks:
+    """Provenance for symlinks created from Conan packages.
+
+    The record is a flat JSON object mapping project-relative link paths
+    (with / separators) to absolute target paths.
+    """
+
+    project_root: Path
+    path: Path
+    links: dict[str, str]
+    _loaded: dict[str, str] = field(default_factory=dict)
+
+    @classmethod
+    def load(cls, project_root: Path) -> "ConanLinks":
+        path = project_root / CONAN_LINKS_FILE
+        if not path.exists():
+            return cls(project_root=project_root, path=path, links={})
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError) as e:
+            raise ConanLinkError(f"Cannot read {path}: {e}") from e
+        if not isinstance(data, dict) or not all(
+            isinstance(key, str) and isinstance(value, str)
+            for key, value in data.items()
+        ):
+            raise ConanLinkError(f"Invalid Conan link record: {path}")
+        return cls(
+            project_root=project_root,
+            path=path,
+            links=dict(data),
+            _loaded=dict(data),
+        )
+
+    def _key(self, link: Path) -> str:
+        return link.relative_to(self.project_root).as_posix()
+
+    def owns(self, link: Path) -> bool:
+        """Return True if link is a symlink still pointing where Conan put it."""
+        key = self._key(link)
+        return (
+            key in self.links
+            and link.is_symlink()
+            and _link_target(link) == self.links[key]
+        )
+
+    def record(self, link: Path) -> None:
+        self.links[self._key(link)] = _link_target(link)
+
+    def forget(self, link: Path) -> None:
+        self.links.pop(self._key(link), None)
+
+    def save(self) -> None:
+        """Write the record, dropping entries whose symlink no longer exists."""
+        self.links = {
+            key: value
+            for key, value in self.links.items()
+            if (self.project_root / key).is_symlink()
+        }
+        if self.links == self._loaded:
+            return
+        if not self.links:
+            if self.path.exists():
+                self.path.unlink()
+            return
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self.path.write_text(
+            json.dumps(dict(sorted(self.links.items())), indent=2) + "\n",
+            encoding="utf-8",
+        )
+        self._loaded = dict(self.links)
 
 
 def install_skill(

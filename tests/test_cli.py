@@ -1,6 +1,10 @@
 import importlib
 import json
+import os
+import re
+import shutil
 import sys
+import types
 from pathlib import Path
 from unittest.mock import patch
 
@@ -1988,7 +1992,14 @@ def test_reconcile_helpers_cover_selection_skip_and_not_found(
         status="broken",
         skill=None,
     )
-    assert cli._repair_selected(statuses=[skipped], project_root=tmp_path) == 0
+    assert (
+        cli._repair_selected(
+            statuses=[skipped],
+            project_root=tmp_path,
+            links=cli.ConanLinks.load(tmp_path),
+        )
+        == 0
+    )
 
     monkeypatch.setattr(cli, "uninstall_skill", lambda skill_name, target_dir: False)
     assert cli._remove_selected(statuses=[status], project_root=tmp_path) == 0
@@ -2066,7 +2077,12 @@ def test_install_selected_continues_after_install_error(tmp_path):
     (target.path / skill.name).mkdir(parents=True)
 
     assert (
-        cli._install_selected(skills=[skill], targets=[target], project_root=tmp_path)
+        cli._install_selected(
+            skills=[skill],
+            targets=[target],
+            project_root=tmp_path,
+            links=cli.ConanLinks.load(tmp_path),
+        )
         == 0
     )
 
@@ -2118,3 +2134,196 @@ def test_main_invokes_typer_app():
         cli.main()
 
     assert called == [True]
+
+
+def write_conan_export(tmp_path: Path, name: str = "conan-skill") -> Path:
+    export = tmp_path / "conan-export"
+    skill_dir = export / ".agents" / "skills" / name
+    skill_dir.mkdir(parents=True)
+    (skill_dir / "SKILL.md").write_text(
+        f"---\nname: {name}\ndescription: Conan skill.\n---\n",
+        encoding="utf-8",
+    )
+    return export
+
+
+def install_fake_conan(monkeypatch, discover) -> None:
+    fake = types.SimpleNamespace(discover=discover)
+    monkeypatch.setitem(sys.modules, "library_skills.conan", fake)
+
+
+def test_conan_options_require_conan_flag(tmp_path, monkeypatch):
+    project = write_project(tmp_path, dependencies=[])
+    monkeypatch.chdir(project)
+
+    result = runner.invoke(app, ["scan", "--conan-root-ref", "pkg/1.0"])
+
+    assert result.exit_code == 2
+    output = re.sub(r"\x1b\[[0-9;]*m", "", result.output)
+    assert "require --conan" in output
+
+
+def test_conan_discovery_failure_exits_before_mutation(tmp_path, monkeypatch):
+    project = write_project(tmp_path, dependencies=[])
+    monkeypatch.chdir(project)
+
+    def discover(*args, **kwargs):
+        raise ValueError("Conan 2 is required")
+
+    install_fake_conan(monkeypatch, discover)
+
+    result = runner.invoke(app, ["--conan", "--yes", "--all"])
+
+    assert result.exit_code == 1
+    assert "Conan 2 is required" in result.output
+    assert not (project / ".agents").exists()
+
+
+def test_conan_options_are_forwarded_to_discovery(tmp_path, monkeypatch):
+    project = write_project(tmp_path, dependencies=[])
+    monkeypatch.chdir(project)
+    calls = []
+
+    def discover(project_root, *, root_ref, args, include_all):
+        calls.append((project_root, root_ref, args, include_all))
+        return []
+
+    install_fake_conan(monkeypatch, discover)
+
+    result = runner.invoke(
+        app,
+        [
+            "scan",
+            "--conan",
+            "--conan-root-ref",
+            "pkg/1.0",
+            "--conan-profile-host",
+            "linux",
+            "--conan-profile-build",
+            "build",
+            "--conan-setting-host",
+            "compiler=gcc",
+            "--conan-setting-build",
+            "os=Linux",
+            "--conan-option-host",
+            "pkg:shared=True",
+            "--conan-option-build",
+            "zlib:shared=False",
+            "--conan-lockfile",
+            "conan.lock",
+        ],
+    )
+
+    assert result.exit_code == 0
+    assert calls == [
+        (
+            project,
+            "pkg/1.0",
+            [
+                "--profile:host=linux",
+                "--profile:build=build",
+                "--settings:host=compiler=gcc",
+                "--settings:build=os=Linux",
+                "--options:host=pkg:shared=True",
+                "--options:build=zlib:shared=False",
+                "--lockfile=conan.lock",
+            ],
+            False,
+        )
+    ]
+
+
+def test_conan_sync_installs_skill_and_records_provenance(tmp_path, monkeypatch):
+    project = write_project(tmp_path, dependencies=[])
+    export = write_conan_export(tmp_path)
+    install_fake_conan(monkeypatch, lambda *a, **k: [("conan-pkg/1.0", export)])
+    monkeypatch.chdir(project)
+
+    result = runner.invoke(app, ["--conan", "--yes", "--all"])
+
+    assert result.exit_code == 0, result.output
+    link = project / ".agents" / "skills" / "conan-skill"
+    assert link.is_symlink()
+    record = json.loads(
+        (project / ".agents" / ".library-skills-conan.json").read_text(encoding="utf-8")
+    )
+    assert record == {
+        ".agents/skills/conan-skill": str(export / ".agents" / "skills" / "conan-skill")
+    }
+
+
+def test_sync_without_conan_preserves_broken_conan_link(tmp_path, monkeypatch):
+    project = write_project(tmp_path, dependencies=[])
+    export = write_conan_export(tmp_path)
+    target = export / ".agents" / "skills" / "conan-skill"
+    link = project / ".agents" / "skills" / "conan-skill"
+    link.parent.mkdir(parents=True)
+    link.symlink_to(os.path.relpath(target, link.parent), target_is_directory=True)
+    record_path = project / ".agents" / ".library-skills-conan.json"
+    record_path.write_text(
+        json.dumps({".agents/skills/conan-skill": str(target)}), encoding="utf-8"
+    )
+    monkeypatch.chdir(project)
+    shutil.rmtree(export)
+
+    result = runner.invoke(app, ["--yes"])
+
+    assert result.exit_code == 0, result.output
+    assert link.is_symlink()
+    assert record_path.exists()
+
+
+def test_invalid_conan_provenance_record_exits_without_mutation(tmp_path, monkeypatch):
+    project = write_project(tmp_path, dependencies=[])
+    record_path = project / ".agents" / ".library-skills-conan.json"
+    record_path.parent.mkdir(parents=True)
+    record_path.write_text("[1, 2]", encoding="utf-8")
+    monkeypatch.chdir(project)
+
+    result = runner.invoke(app, ["--yes"])
+
+    assert result.exit_code == 1
+    assert "Invalid Conan link record" in result.output
+    assert record_path.read_text(encoding="utf-8") == "[1, 2]"
+    assert not (project / ".agents" / "skills").exists()
+
+
+def test_remove_named_preserved_conan_link_keeps_link(tmp_path, monkeypatch):
+    project = write_project(tmp_path, dependencies=[])
+    export = write_conan_export(tmp_path)
+    target = export / ".agents" / "skills" / "conan-skill"
+    link = project / ".agents" / "skills" / "conan-skill"
+    link.parent.mkdir(parents=True)
+    link.symlink_to(os.path.relpath(target, link.parent), target_is_directory=True)
+    (project / ".agents" / ".library-skills-conan.json").write_text(
+        json.dumps({".agents/skills/conan-skill": str(target)}), encoding="utf-8"
+    )
+    monkeypatch.chdir(project)
+
+    (link.parent / "unrelated").mkdir()
+    result = runner.invoke(app, ["remove", "--yes", "conan-skill"])
+
+    assert result.exit_code == 0, result.output
+    assert "Conan" in result.output
+    assert link.is_symlink()
+
+
+def test_sync_skips_install_over_preserved_conan_link(tmp_path, monkeypatch):
+    project = write_project(tmp_path, dependencies=[])
+    write_node_package_skill(project, package_name="other", skill_name="conan-skill")
+    export = write_conan_export(tmp_path)
+    target = export / ".agents" / "skills" / "conan-skill"
+    link = project / ".agents" / "skills" / "conan-skill"
+    link.parent.mkdir(parents=True)
+    link.symlink_to(os.path.relpath(target, link.parent), target_is_directory=True)
+    (project / ".agents" / ".library-skills-conan.json").write_text(
+        json.dumps({".agents/skills/conan-skill": str(target)}), encoding="utf-8"
+    )
+    monkeypatch.chdir(project)
+
+    result = runner.invoke(app, ["--yes", "--all"])
+
+    assert result.exit_code == 0, result.output
+    assert link.is_symlink()
+    assert link.resolve() == target
+    assert "existing Conan link preserved" in result.output

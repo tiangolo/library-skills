@@ -30,6 +30,17 @@ library-skills [OPTIONS] COMMAND [ARGS]...
 * `install`: Install skills from installed packages.
 * `remove`: Remove installed symlinked skills.
 
+## Conan options
+
+Available for default synchronization, `scan`, `list`, `install` and `remove`:
+
+* `--conan`: Include cached Conan 2 recipe exports for the project. Use `--all` for transitive dependencies.
+* `--conan-root-ref REF`: Include the exported root `name/version[@user/channel]#revision`.
+* `--conan-profile-host PROFILE`, `--conan-profile-build PROFILE`: Select host and build profiles (repeatable).
+* `--conan-setting-host KEY=VALUE`, `--conan-setting-build KEY=VALUE`: Override settings (repeatable).
+* `--conan-option-host OPTION`, `--conan-option-build OPTION`: Set package options, e.g. `example/*:shared=True` (repeatable).
+* `--conan-lockfile PATH`: Resolve against a specific lockfile.
+
 ## `library-skills scan`
 
 Discover skills in installed packages.

@@ -159,6 +159,13 @@ repos:
 
 If the hook fails, run `library-skills` to install, repair, or remove managed skills, then commit the resulting changes.
 
+For a Conan project, add a separate hook with `--conan --check` in `entry`
+and match the Conan inputs, for example:
+
+```yaml
+files: ^(conanfile\.py|conanfile\.txt|conan\.lock)$
+```
+
 ## Agents
 
 This will work with AI Agents that support the `.agents` directory (most of them), including:
@@ -224,6 +231,38 @@ So, if you use Python, you can stay in Python, you don't even need Node.js insta
 And if you use Node.js, you can stay in Node.js, you don't even need Python installed.
 
 In both cases, it will scan *both* the Python and Node.js environments, if available.
+
+## Conan 2
+
+Install the Conan 2 CLI on `PATH` and configure a default profile or supply
+profiles explicitly. From the directory containing `conanfile.py` or
+`conanfile.txt`, opt in alongside normal Python and Node.js discovery:
+
+```bash
+uvx library-skills scan --conan --json
+npx library-skills --conan --all --copy
+```
+
+Library Skills runs `conan graph info . --no-remote --format=json` and
+uses `conan cache path` for the resolved recipe revisions. Only **trusted
+projects and recipes** should be scanned: Conan evaluates Python code, and
+`--no-remote` does not sandbox its network or filesystem access.
+
+Direct library, tool, test and `python_requires` dependencies are included.
+Use `--all` for transitive dependencies, including nested Python helpers.
+Conan flattens Python helper references; when several are resolved, use a
+literal `python_requires` declaration or `--all`.
+
+To include the project's own exported recipe, supply its exact reference
+from `conan export .` with `--conan-root-ref 'example/1.0#REVISION'`.
+The working directory is never used as a substitute for a cached export.
+
+If resolution fails, check the selected profiles, lockfile and `CONAN_HOME`.
+Export missing recipes or populate your cache separately. Missing binaries
+are fine. A cache cleanup can break installed links; rerun with `--conan`
+to reconcile them. Without this flag sync preserves recorded Conan links.
+Keep `.agents/.library-skills-conan.json` local: it records machine-specific
+link targets.
 
 ## JSON Output
 

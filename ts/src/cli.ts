@@ -2,15 +2,17 @@
 
 import checkbox, { Separator } from "@inquirer/checkbox";
 import { Command } from "commander";
-import { realpathSync, readFileSync, statSync } from "node:fs";
-import { isAbsolute, join, relative, resolve } from "node:path";
+import { readlinkSync, realpathSync, readFileSync, statSync } from "node:fs";
+import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { discover as discoverConan } from "./conan.js";
 import {
 	getNodeTopLevelDepsFromFiles,
 	getPythonTopLevelDepsFromFiles,
 } from "./deps.js";
 import { PackageTree } from "./includes.js";
 import {
+	forgetConanLinks,
 	getAllTargetDirs,
 	getDefaultInstallTargetDirs,
 	getExistingTargetDirs,
@@ -20,10 +22,13 @@ import {
 	installToolSkill,
 	InstallError,
 	listInstalledSkills,
+	readConanProvenance,
+	recordConanLinks,
 	TOOL_SKILL_MARKER,
 	TOOL_SKILL_NAME,
 	ToolSkillError,
 	uninstallSkill,
+	type ConanProvenance,
 	type InstallTarget,
 	type ToolSkillStatus,
 } from "./installer.js";
@@ -34,8 +39,10 @@ import {
 	getSitePackagesDir,
 } from "./python-env.js";
 import {
+	scanConanExport,
 	scanNodePackages,
 	scanPythonDistributions,
+	type ScanResult,
 	type Skill,
 } from "./scanner.js";
 import * as output from "./output.js";
@@ -73,13 +80,26 @@ interface InstalledStatus {
 		| "broken"
 		| "outdated"
 		| "orphaned"
+		| "conan (preserved)"
 		| "name mismatch"
 		| "hand-authored"
 		| "new";
 	skill: Skill | null;
 }
 
-interface GlobalOptions {
+interface ConanFlags {
+	conan?: boolean;
+	conanRootRef?: string;
+	conanProfileHost?: string[];
+	conanProfileBuild?: string[];
+	conanSettingHost?: string[];
+	conanSettingBuild?: string[];
+	conanOptionHost?: string[];
+	conanOptionBuild?: string[];
+	conanLockfile?: string;
+}
+
+interface GlobalOptions extends ConanFlags {
 	claude?: boolean;
 	yes?: boolean;
 	check?: boolean;
@@ -89,7 +109,7 @@ interface GlobalOptions {
 	toolSkill?: boolean;
 }
 
-interface InstallOptions {
+interface InstallOptions extends ConanFlags {
 	claude?: boolean;
 	yes?: boolean;
 	all?: boolean;
@@ -97,14 +117,14 @@ interface InstallOptions {
 	copy?: boolean;
 }
 
-interface ListOptions {
+interface ListOptions extends ConanFlags {
 	installed?: boolean;
 	json?: boolean;
 	claude?: boolean;
 	all?: boolean;
 }
 
-interface ScanOptions {
+interface ScanOptions extends ConanFlags {
 	all?: boolean;
 	json?: boolean;
 }
@@ -146,9 +166,57 @@ interface ProjectScan {
 	candidates: Skill[];
 	tree: PackageTree;
 	warnings: string[];
+	preserved: Set<string>;
 }
 
-function scanContext(context: ProjectContext, includeAll = false): ProjectScan {
+function hasConanSelectionFlags(options: ConanFlags): boolean {
+	return Boolean(
+		options.conanRootRef ||
+			options.conanLockfile ||
+			(options.conanProfileHost?.length ?? 0) > 0 ||
+			(options.conanProfileBuild?.length ?? 0) > 0 ||
+			(options.conanSettingHost?.length ?? 0) > 0 ||
+			(options.conanSettingBuild?.length ?? 0) > 0 ||
+			(options.conanOptionHost?.length ?? 0) > 0 ||
+			(options.conanOptionBuild?.length ?? 0) > 0,
+	);
+}
+
+export function buildConanArgs(options: ConanFlags): string[] {
+	const args: string[] = [];
+	for (const profile of options.conanProfileHost ?? []) {
+		args.push(`--profile:host=${profile}`);
+	}
+	for (const profile of options.conanProfileBuild ?? []) {
+		args.push(`--profile:build=${profile}`);
+	}
+	for (const setting of options.conanSettingHost ?? []) {
+		args.push(`--settings:host=${setting}`);
+	}
+	for (const setting of options.conanSettingBuild ?? []) {
+		args.push(`--settings:build=${setting}`);
+	}
+	for (const option of options.conanOptionHost ?? []) {
+		args.push(`--options:host=${option}`);
+	}
+	for (const option of options.conanOptionBuild ?? []) {
+		args.push(`--options:build=${option}`);
+	}
+	if (options.conanLockfile) {
+		args.push(`--lockfile=${options.conanLockfile}`);
+	}
+	return args;
+}
+
+function scanContext(
+	context: ProjectContext,
+	includeAll = false,
+	conan: ConanFlags = {},
+): ProjectScan {
+	if (!conan.conan && hasConanSelectionFlags(conan)) {
+		throw new InstallError("--conan-* options require --conan.");
+	}
+	const provenance = readConanProvenance(context.projectRoot);
 	const inWorkspace = context.workspace !== null || context.nodeWorkspace !== null;
 	const pythonDeps = getPythonTopLevelDepsFromFiles(
 		inWorkspace ? context.workspaceDependencyFiles : [join(context.projectRoot, "pyproject.toml")],
@@ -180,7 +248,18 @@ function scanContext(context: ProjectContext, includeAll = false): ProjectScan {
 		skills.push(...node.skills);
 		warnings.push(...node.warnings);
 	}
-	if (context.sitePackagesDir === null && context.nodeModulesDir === null) {
+	if (conan.conan) {
+		const conanScan = scanConanCache(context.projectRoot, conan, includeAll);
+		const refs = new Set(conanScan.skills.map((skill) => skill.packageName));
+		tree.resolve(
+			{ skills: conanScan.skills, configPaths: new Map([...refs].map((name) => [name, new Set<string>()])), warnings: [] },
+			refs,
+			"conan",
+		);
+		skills.push(...conanScan.skills);
+		warnings.push(...conanScan.warnings);
+	}
+	if (context.sitePackagesDir === null && context.nodeModulesDir === null && !conan.conan) {
 		warnings.push(
 			"No target Python environment with site-packages or node_modules was " +
 				"found. Run from a project root after installing dependencies, for " +
@@ -191,7 +270,52 @@ function scanContext(context: ProjectContext, includeAll = false): ProjectScan {
 	const candidates = includeAll || (pythonDeps === null && nodeDeps === null)
 		? unique
 		: unique.filter((skill) => tree.roots(skill).size > 0);
-	return { skills: unique, candidates, tree, warnings };
+	const preserved = conan.conan
+		? new Set<string>()
+		: preservedConanPaths(context.projectRoot, provenance);
+	return { skills: unique, candidates, tree, warnings, preserved };
+}
+
+function scanConanCache(
+	projectRoot: string,
+	conan: ConanFlags,
+	includeAll: boolean,
+): ScanResult {
+	let refs: Array<[string, string]>;
+	try {
+		refs = discoverConan(projectRoot, {
+			rootRef: conan.conanRootRef,
+			args: buildConanArgs(conan),
+			includeAll,
+		});
+	} catch (error) {
+		throw new InstallError(
+			`Conan discovery failed: ${error instanceof Error ? error.message : String(error)}`,
+		);
+	}
+	const result: ScanResult = { skills: [], warnings: [] };
+	for (const [ref, exportDir] of refs) {
+		const found = scanConanExport(exportDir, ref);
+		result.skills.push(...found.skills);
+		result.warnings.push(...found.warnings);
+	}
+	return result;
+}
+
+function preservedConanPaths(projectRoot: string, provenance: ConanProvenance): Set<string> {
+	const preserved = new Set<string>();
+	for (const [key, recordedTarget] of Object.entries(provenance)) {
+		const linkPath = resolve(projectRoot, ...key.split("/"));
+		try {
+			const actual = resolve(dirname(linkPath), readlinkSync(linkPath));
+			if (actual === resolve(recordedTarget)) {
+				preserved.add(linkPath);
+			}
+		} catch {
+			/* Missing or non-symlink entries are not preserved. */
+		}
+	}
+	return preserved;
 }
 
 function printWarnings(warnings: string[]): void {
@@ -365,9 +489,11 @@ function filterInstallableSkills({
 function installedStatuses({
 	targets,
 	skills,
+	preserved,
 }: {
 	targets: InstallTarget[];
 	skills: Skill[];
+	preserved: Set<string>;
 }): InstalledStatus[] {
 	const skillsByDir = new Map(
 		skills.map((skill) => [resolve(skill.skillDir), skill]),
@@ -402,6 +528,10 @@ function installedStatuses({
 				} else {
 					status = "orphaned";
 				}
+				if (preserved.has(resolve(installed.path))) {
+					status = "conan (preserved)";
+					matchedSkill = null;
+				}
 			}
 
 			statuses.push({
@@ -419,7 +549,7 @@ function installedStatuses({
 	const installedNames = new Set(
 		statuses
 			.filter((status) =>
-				["up to date", "outdated", "broken", "name mismatch"].includes(
+				["up to date", "outdated", "broken", "name mismatch", "conan (preserved)"].includes(
 					status.status,
 				),
 			)
@@ -631,8 +761,15 @@ function repairSelected({
 	projectRoot: string;
 }): number {
 	let repairedCount = 0;
+	const conanLinks: Array<{ linkPath: string; target: string }> = [];
 	for (const status of statuses) {
 		installSkill(status.skill as Skill, status.target.path);
+		if ((status.skill as Skill).conanRef) {
+			conanLinks.push({
+				linkPath: status.path,
+				target: resolve((status.skill as Skill).skillDir),
+			});
+		}
 		output.printResult({
 			action: "Repaired",
 			name: status.name,
@@ -641,6 +778,7 @@ function repairSelected({
 		});
 		repairedCount++;
 	}
+	recordConanLinks(projectRoot, conanLinks);
 	return repairedCount;
 }
 
@@ -652,8 +790,10 @@ function removeSelected({
 	projectRoot: string;
 }): number {
 	let removedCount = 0;
+	const removedPaths: string[] = [];
 	for (const status of statuses) {
 		if (uninstallSkill(status.name, status.target.path)) {
+			removedPaths.push(status.path);
 			output.printResult({
 				action: `Removed ${status.status} symlink`,
 				name: status.name,
@@ -665,6 +805,7 @@ function removeSelected({
 			output.printMessage(`Not found: ${status.name} (${status.target.name})`);
 		}
 	}
+	forgetConanLinks(projectRoot, removedPaths);
 	return removedCount;
 }
 
@@ -672,18 +813,31 @@ function installSelected({
 	skills,
 	targets,
 	projectRoot,
+	preserved,
 	copy = false,
 }: {
 	skills: Skill[];
 	targets: InstallTarget[];
 	projectRoot: string;
+	preserved: Set<string>;
 	copy?: boolean;
 }): number {
 	let installedCount = 0;
+	const conanLinks: Array<{ linkPath: string; target: string }> = [];
+	const replacedPaths: string[] = [];
 	for (const target of targets) {
 		for (const skill of skills) {
+			if (preserved.has(resolve(target.path, skill.name))) {
+				output.printSkipped(skill.name, "existing Conan link preserved; pass --conan to manage it");
+				continue;
+			}
 			try {
 				const dest = installSkill(skill, target.path, { copy });
+				if (!copy && skill.conanRef) {
+					conanLinks.push({ linkPath: dest, target: resolve(skill.skillDir) });
+				} else if (!copy) {
+					replacedPaths.push(dest);
+				}
 				output.printResult({
 					action: copy ? "Copied" : "Installed",
 					name: skill.name,
@@ -700,6 +854,8 @@ function installSelected({
 			}
 		}
 	}
+	recordConanLinks(projectRoot, conanLinks);
+	forgetConanLinks(projectRoot, replacedPaths);
 	if (installedCount > 0 && !copy) {
 		output.printHint(
 			"These relative symlinks can be committed to Git when your project uses stable repo-local installs. They resolve after dependencies are installed.",
@@ -792,7 +948,7 @@ async function syncToolSkill({
 async function sync(options: GlobalOptions): Promise<void> {
 	const context = getProjectContext();
 	const selectedNames = options.skill ?? [];
-	const result = scanContext(context, options.all || selectedNames.length > 0);
+	const result = scanContext(context, options.all || selectedNames.length > 0, options);
 	let targets = syncTargetDirs({
 		projectRoot: context.projectRoot,
 		includeClaude: options.claude,
@@ -814,6 +970,7 @@ async function sync(options: GlobalOptions): Promise<void> {
 	);
 	const statuses = installedStatuses({
 		targets,
+		preserved: result.preserved,
 		skills: result.skills.filter((skill) => !collisions.has(skill.name)),
 	});
 	const visibleStatuses = statuses.filter(
@@ -897,6 +1054,7 @@ async function sync(options: GlobalOptions): Promise<void> {
 			output.printLine();
 			const installedCount = installSelected({
 				skills: selected,
+				preserved: result.preserved,
 				targets,
 				projectRoot: context.projectRoot,
 				copy: options.copy,
@@ -925,7 +1083,7 @@ async function sync(options: GlobalOptions): Promise<void> {
 
 function scanCommand(options: ScanOptions): void {
 	const context = getProjectContext();
-	const result = scanContext(context, options.all);
+	const result = scanContext(context, options.all, options);
 	if (options.json) {
 		console.log(JSON.stringify(scanJsonPayload(context, result), null, 2));
 		return;
@@ -942,11 +1100,11 @@ function scanCommand(options: ScanOptions): void {
 
 function listCommand(options: ListOptions): void {
 	const context = getProjectContext();
-	const result = scanContext(context, options.all);
+	const result = scanContext(context, options.all, options);
 	const targets = getExistingTargetDirs(context.projectRoot, {
 		includeClaude: options.claude,
 	});
-	const statuses = installedStatuses({ targets, skills: result.skills });
+	const statuses = installedStatuses({ targets, skills: result.skills, preserved: result.preserved });
 
 	if (options.json) {
 		const payload = scanJsonPayload(context, result);
@@ -982,7 +1140,7 @@ function listCommand(options: ListOptions): void {
 async function installCommand(options: InstallOptions, toolSkill?: boolean): Promise<void> {
 	const context = getProjectContext();
 	const selectedNames = options.skill ?? [];
-	const result = scanContext(context, options.all || selectedNames.length > 0);
+	const result = scanContext(context, options.all || selectedNames.length > 0, options);
 	printWarnings(result.warnings);
 	const skills = filterInstallableSkills({
 		skills: result.candidates,
@@ -1011,6 +1169,7 @@ async function installCommand(options: InstallOptions, toolSkill?: boolean): Pro
 
 	const installedCount = installSelected({
 		skills: selected,
+		preserved: result.preserved,
 		targets,
 		projectRoot: context.projectRoot,
 		copy: options.copy,
@@ -1023,14 +1182,16 @@ async function installCommand(options: InstallOptions, toolSkill?: boolean): Pro
 
 async function removeCommand(
 	skillNames: string[],
-	options: { claude?: boolean; yes?: boolean },
+	options: ConanFlags & { claude?: boolean; yes?: boolean },
 ): Promise<void> {
 	const context = getProjectContext();
-	const result = scanContext(context);
+	const result = scanContext(context, true, options);
 	const targets = getExistingTargetDirs(context.projectRoot, {
 		includeClaude: options.claude,
 	});
-	const statuses = installedStatuses({ targets, skills: result.skills });
+	const statuses = installedStatuses({ targets, skills: result.skills, preserved: result.preserved }).filter(
+		(status) => status.status !== "conan (preserved)",
+	);
 
 	let selectedStatuses: InstalledStatus[] = [];
 	if (skillNames.length > 0) {
@@ -1047,8 +1208,10 @@ async function removeCommand(
 		return;
 	}
 
+	const removedPaths: string[] = [];
 	for (const status of selectedStatuses) {
 		if (uninstallSkill(status.name, status.target.path)) {
+			removedPaths.push(status.path);
 			output.printResult({
 				action: "Removed",
 				name: status.name,
@@ -1059,6 +1222,20 @@ async function removeCommand(
 			output.printMessage(`Not found: ${status.name} (${status.target.name})`);
 		}
 	}
+	forgetConanLinks(context.projectRoot, removedPaths);
+}
+
+function addConanOptions(command: Command): Command {
+	return command
+		.option("--conan", "Discover skills from the Conan cache")
+		.option("--conan-root-ref <ref>", "Exact cached Conan root export to scan: name/version[@user/channel]#revision")
+		.option("--conan-profile-host <name>", "Conan host profile (repeatable)", collect, [])
+		.option("--conan-profile-build <name>", "Conan build profile (repeatable)", collect, [])
+		.option("--conan-setting-host <value>", "Conan host setting (repeatable)", collect, [])
+		.option("--conan-setting-build <value>", "Conan build setting (repeatable)", collect, [])
+		.option("--conan-option-host <value>", "Conan host option (repeatable)", collect, [])
+		.option("--conan-option-build <value>", "Conan build option (repeatable)", collect, [])
+		.option("--conan-lockfile <path>", "Conan lockfile to use");
 }
 
 export function createProgram(): Command {
@@ -1080,52 +1257,55 @@ export function createProgram(): Command {
 			"Install a specific discovered skill by name",
 			collect,
 			[],
-		)
-		.action(async (options: GlobalOptions) => {
-			await sync(options);
-		});
+		);
+	addConanOptions(program).action(async (options: GlobalOptions) => {
+		await sync(options);
+	});
 
-	program
-		.command("scan")
-		.description("Discover skills in installed packages.")
-		.option("--json", "Output as JSON")
-		.option("--all", "Include skills from transitive dependencies")
-		.action((options: ScanOptions) => {
-			scanCommand(options);
-		});
+	addConanOptions(
+		program
+			.command("scan")
+			.description("Discover skills in installed packages.")
+			.option("--json", "Output as JSON")
+			.option("--all", "Include skills from transitive dependencies"),
+	).action((options: ScanOptions) => {
+		scanCommand(options);
+	});
 
-	program
-		.command("list")
-		.description("List discovered or currently installed skills.")
-		.option("--installed", "Only show installed skills")
-		.option("--json", "Output as JSON")
-		.option("--claude", "Also include .claude/skills alongside .agents/skills")
-		.option("--all", "Include skills from transitive dependencies")
-		.action((options: ListOptions) => {
-			listCommand(options);
-		});
+	addConanOptions(
+		program
+			.command("list")
+			.description("List discovered or currently installed skills.")
+			.option("--installed", "Only show installed skills")
+			.option("--json", "Output as JSON")
+			.option("--claude", "Also include .claude/skills alongside .agents/skills")
+			.option("--all", "Include skills from transitive dependencies"),
+	).action((options: ListOptions) => {
+		listCommand(options);
+	});
 
-	program
-		.command("install")
-		.description("Install skills from installed packages.")
-		.option(
-			"--claude",
-			"Also install in .claude/skills alongside .agents/skills",
-		)
-		.option("-y, --yes", "Skip interactive selection")
-		.option("--all", "Install all newly discovered unmanaged skills")
-		.option(
-			"-s, --skill <name>",
-			"Install a specific discovered skill by name",
-			collect,
-			[],
-		)
-		.option("--copy", "Copy files instead of creating symlinks")
-		.action(async (options: InstallOptions) => {
-			await installCommand(options, program.opts<GlobalOptions>().toolSkill);
-		});
+	addConanOptions(
+		program
+			.command("install")
+			.description("Install skills from installed packages.")
+			.option(
+				"--claude",
+				"Also install in .claude/skills alongside .agents/skills",
+			)
+			.option("-y, --yes", "Skip interactive selection")
+			.option("--all", "Install all newly discovered unmanaged skills")
+			.option(
+				"-s, --skill <name>",
+				"Install a specific discovered skill by name",
+				collect,
+				[],
+			)
+			.option("--copy", "Copy files instead of creating symlinks"),
+	).action(async (options: InstallOptions) => {
+		await installCommand(options, program.opts<GlobalOptions>().toolSkill);
+	});
 
-	program
+	addConanOptions(program
 		.command("remove")
 		.description("Remove installed symlinked skills.")
 		.argument("[skills...]", "Names of skills to remove")
@@ -1133,11 +1313,11 @@ export function createProgram(): Command {
 			"--claude",
 			"Also remove from .claude/skills alongside .agents/skills",
 		)
-		.option("-y, --yes", "Skip interactive selection")
+		.option("-y, --yes", "Skip interactive selection"))
 		.action(
 			async (
 				skillNames: string[],
-				options: { claude?: boolean; yes?: boolean },
+				options: ConanFlags & { claude?: boolean; yes?: boolean },
 			) => {
 				await removeCommand(skillNames, options);
 			},
@@ -1147,7 +1327,17 @@ export function createProgram(): Command {
 }
 
 export async function main(argv = process.argv): Promise<void> {
-	await createProgram().parseAsync(argv);
+	try {
+		await createProgram().parseAsync(argv);
+	} catch (error) {
+		if (error instanceof InstallError) {
+			console.error(error.message);
+			process.exitCode = 1;
+			return;
+		}
+		/* v8 ignore next -- unexpected errors are rethrown unchanged */
+		throw error;
+	}
 }
 
 function collect(value: string, previous: string[]): string[] {
