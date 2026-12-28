@@ -2,6 +2,10 @@
 
 ## Latest Changes
 
+### Internal
+
+* 🔒 Generate attestations for PyPI releases. PR [#256](https://github.com/tiangolo/library-skills/pull/256) by [@tiangolo](https://github.com/tiangolo).
+
 ## 0.0.23 (2026-12-24)
 
 ### Fixes
