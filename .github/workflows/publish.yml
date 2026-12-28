@@ -43,6 +43,8 @@ jobs:
           enable-cache: false
       - name: Build Python distribution
         run: uv build
+      - name: Generate attestations
+        uses: astral-sh/attest-action@v0.0.8
       - name: Publish Python package
         run: uv publish
 
