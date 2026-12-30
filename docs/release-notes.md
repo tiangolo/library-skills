@@ -4,6 +4,7 @@
 
 ### Internal
 
+* ⬆ Bump cairosvg from 2.9.0 to 2.9.1. PR [#223](https://github.com/tiangolo/library-skills/pull/223) by [@dependabot[bot]](https://github.com/apps/dependabot).
 * ⬆ Bump pillow from 12.2.0 to 13.0.0. PR [#237](https://github.com/tiangolo/library-skills/pull/237) by [@dependabot[bot]](https://github.com/apps/dependabot).
 * 🔒 Generate attestations for PyPI releases. PR [#256](https://github.com/tiangolo/library-skills/pull/256) by [@tiangolo](https://github.com/tiangolo).
 
