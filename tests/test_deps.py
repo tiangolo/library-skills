@@ -131,6 +131,7 @@ def test_get_node_top_level_deps_handles_missing_invalid_and_non_object(tmp_path
 
 
 def test_get_top_level_deps_combines_python_and_node_metadata(tmp_path):
+    assert get_top_level_deps(tmp_path) is None
     (tmp_path / "pyproject.toml").write_text(
         '[project]\ndependencies = ["Python_Pkg>=1"]\n',
         encoding="utf-8",

@@ -2,8 +2,44 @@
 
 ## Latest Changes
 
+### Upgrades
+
+* ⬆ Bump csv-parse from 6.2.1 to 7.0.3. PR [#219](https://github.com/tiangolo/library-skills/pull/219) by [@dependabot[bot]](https://github.com/apps/dependabot).
+
 ### Internal
 
+* ⬆ Bump vite from 8.0.16 to 8.4.6. PR [#252](https://github.com/tiangolo/library-skills/pull/252) by [@dependabot[bot]](https://github.com/apps/dependabot).
+* ⬆ Bump vitest from 4.1.8 to 4.1.11. PR [#211](https://github.com/tiangolo/library-skills/pull/211) by [@dependabot[bot]](https://github.com/apps/dependabot).
+* ⬆ Bump postcss from 8.5.15 to 8.5.26. PR [#191](https://github.com/tiangolo/library-skills/pull/191) by [@dependabot[bot]](https://github.com/apps/dependabot).
+* ⬆ Bump source-map-js from 1.2.1 to 1.2.2. PR [#221](https://github.com/tiangolo/library-skills/pull/221) by [@dependabot[bot]](https://github.com/apps/dependabot).
+* ⬆ Bump smol-toml from 1.6.1 to 1.9.0. PR [#218](https://github.com/tiangolo/library-skills/pull/218) by [@dependabot[bot]](https://github.com/apps/dependabot).
+* ⬆ Bump certifi from 2026.4.22 to 2026.10.18. PR [#226](https://github.com/tiangolo/library-skills/pull/226) by [@dependabot[bot]](https://github.com/apps/dependabot).
+* ⬆ Bump the github-actions group across 1 directory with 3 updates. PR [#257](https://github.com/tiangolo/library-skills/pull/257) by [@dependabot[bot]](https://github.com/apps/dependabot).
+* ⬆ Bump rich-toolkit from 0.20.3 to 0.20.5. PR [#215](https://github.com/tiangolo/library-skills/pull/215) by [@dependabot[bot]](https://github.com/apps/dependabot).
+* ⬆ Bump cairosvg from 2.9.0 to 2.9.1. PR [#223](https://github.com/tiangolo/library-skills/pull/223) by [@dependabot[bot]](https://github.com/apps/dependabot).
+* ⬆ Bump pillow from 12.2.0 to 13.0.0. PR [#237](https://github.com/tiangolo/library-skills/pull/237) by [@dependabot[bot]](https://github.com/apps/dependabot).
+* 🔒 Generate attestations for PyPI releases. PR [#256](https://github.com/tiangolo/library-skills/pull/256) by [@tiangolo](https://github.com/tiangolo).
+
+## 0.0.23 (2026-12-24)
+
+### Fixes
+
+* 🐛 Fix virtual environment discovery to match PEP 832. PR [#254](https://github.com/tiangolo/library-skills/pull/254) by [@tiangolo](https://github.com/tiangolo).
+
+### Internal
+
+* 🔨 Get rid of `pull_request_target` trigger in GH workflows. PR [#249](https://github.com/tiangolo/library-skills/pull/249) by [@YuriiMotov](https://github.com/YuriiMotov).
+
+## 0.0.22 (2026-12-14)
+
+### Features
+
+* ✨ Add recursive package includes for library skills. PR [#250](https://github.com/tiangolo/library-skills/pull/250) by [@tiangolo](https://github.com/tiangolo).
+
+### Internal
+
+* ⬆️ Bump ty to 1.1.0 and resolve typing issue. PR [#248](https://github.com/tiangolo/library-skills/pull/248) by [@YuriiMotov](https://github.com/YuriiMotov).
+* 🔧 Publish coverage reports with Artifact Viewer. PR [#247](https://github.com/tiangolo/library-skills/pull/247) by [@tiangolo](https://github.com/tiangolo).
 * 🔒️ Generate GH actions workflow lockfile and bump Zizmor. PR [#239](https://github.com/tiangolo/library-skills/pull/239) by [@YuriiMotov](https://github.com/YuriiMotov).
 * 👷 Limit the full test matrix to Python 3.15. PR [#238](https://github.com/tiangolo/library-skills/pull/238) by [@tiangolo](https://github.com/tiangolo).
 

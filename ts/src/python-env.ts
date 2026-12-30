@@ -1,4 +1,4 @@
-import { readFileSync, readdirSync, statSync } from "node:fs";
+import { readFileSync, readdirSync, realpathSync, statSync } from "node:fs";
 import { dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { findNodeWorkspace, findUvWorkspace } from "./workspace.js";
 
@@ -25,7 +25,7 @@ export function findProjectRoot(cwd: string): string | null {
   return null;
 }
 
-export function findVenv(cwd = process.cwd()): string | null {
+export function findVenv(cwd = process.cwd(), warnings?: string[]): string | null {
   const workspace = findUvWorkspace(cwd);
   const projectRoot = findProjectRoot(cwd) ?? cwd;
 
@@ -40,19 +40,20 @@ export function findVenv(cwd = process.cwd()): string | null {
   }
 
   if (workspace !== null) {
-    return venvFromDotVenv(workspace.root);
+    return venvFromDotVenv(workspace.root, warnings);
   }
 
-  for (const directory of ancestors(cwd)) {
-    const venv = venvFromDotVenv(directory);
-    if (venv !== null) {
-      return venv;
-    }
-  }
-
+  // Prefer an active project environment, excluding isolated tools like uvx.
   const virtualEnv = process.env["VIRTUAL_ENV"];
   if (virtualEnv && isVenvDir(virtualEnv) && isRelativeTo(virtualEnv, projectRoot)) {
     return virtualEnv;
+  }
+
+  for (const directory of ancestors(cwd)) {
+    const venv = venvFromDotVenv(directory, warnings);
+    if (venv !== null) {
+      return venv;
+    }
   }
 
   const condaPrefix = process.env["CONDA_PREFIX"];
@@ -102,31 +103,36 @@ function isVenvDir(directory: string): boolean {
   return isFile(join(directory, "pyvenv.cfg"));
 }
 
-function venvFromDotVenv(projectRoot: string): string | null {
+function venvFromDotVenv(projectRoot: string, warnings?: string[]): string | null {
   const dotVenv = join(projectRoot, ".venv");
+  let venv: string | null;
   if (isDirectory(dotVenv)) {
-    return isVenvDir(dotVenv) ? dotVenv : null;
+    venv = dotVenv;
+  } else if (isFile(dotVenv)) {
+    venv = readVenvRedirectFile(dotVenv);
+  } else {
+    return null;
   }
-  if (isFile(dotVenv)) {
-    return readVenvRedirectFile(dotVenv);
+  if (venv !== null && isVenvDir(venv)) {
+    return venv;
   }
+  warnings?.push(`${dotVenv}: expected a virtual environment or a single UTF-8 path to one`);
   return null;
 }
 
 function readVenvRedirectFile(path: string): string | null {
-  let content: string;
   try {
-    content = readFileSync(path, "utf8");
+    // Keep the BOM in the decoded text so we can reject it per PEP 832.
+    const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+    const content = decoder.decode(readFileSync(path));
+    const match = /^([^\r\n\0]+)(?:\r?\n)?$/.exec(content);
+    if (!match || content.startsWith("\ufeff")) {
+      return null;
+    }
+    return resolve(dirname(realpathSync(path)), match[1]);
   } catch {
-    /* v8 ignore next -- covers a race where .venv disappears between stat and read. */
     return null;
   }
-  const redirect = content.split(/\r?\n/, 1)[0];
-  if (!redirect) {
-    return null;
-  }
-  const venv = isAbsolute(redirect) ? redirect : join(dirname(path), redirect);
-  return isVenvDir(venv) ? venv : null;
 }
 
 function ancestors(start: string): string[] {
