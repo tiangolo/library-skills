@@ -4,6 +4,7 @@
 
 ### Internal
 
+* ⬆ Bump the github-actions group across 1 directory with 3 updates. PR [#257](https://github.com/tiangolo/library-skills/pull/257) by [@dependabot[bot]](https://github.com/apps/dependabot).
 * ⬆ Bump rich-toolkit from 0.20.3 to 0.20.5. PR [#215](https://github.com/tiangolo/library-skills/pull/215) by [@dependabot[bot]](https://github.com/apps/dependabot).
 * ⬆ Bump cairosvg from 2.9.0 to 2.9.1. PR [#223](https://github.com/tiangolo/library-skills/pull/223) by [@dependabot[bot]](https://github.com/apps/dependabot).
 * ⬆ Bump pillow from 12.2.0 to 13.0.0. PR [#237](https://github.com/tiangolo/library-skills/pull/237) by [@dependabot[bot]](https://github.com/apps/dependabot).
