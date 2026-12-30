@@ -2,6 +2,10 @@
 
 ## Latest Changes
 
+### Upgrades
+
+* ⬆ Bump csv-parse from 6.2.1 to 7.0.3. PR [#219](https://github.com/tiangolo/library-skills/pull/219) by [@dependabot[bot]](https://github.com/apps/dependabot).
+
 ### Internal
 
 * ⬆ Bump smol-toml from 1.6.1 to 1.9.0. PR [#218](https://github.com/tiangolo/library-skills/pull/218) by [@dependabot[bot]](https://github.com/apps/dependabot).
