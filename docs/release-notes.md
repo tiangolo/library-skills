@@ -4,6 +4,7 @@
 
 ### Internal
 
+* ⬆ Bump pillow from 12.2.0 to 13.0.0. PR [#237](https://github.com/tiangolo/library-skills/pull/237) by [@dependabot[bot]](https://github.com/apps/dependabot).
 * 🔒 Generate attestations for PyPI releases. PR [#256](https://github.com/tiangolo/library-skills/pull/256) by [@tiangolo](https://github.com/tiangolo).
 
 ## 0.0.23 (2026-12-24)
