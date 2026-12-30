@@ -8,6 +8,7 @@
 
 ### Internal
 
+* ⬆ Bump source-map-js from 1.2.1 to 1.2.2. PR [#221](https://github.com/tiangolo/library-skills/pull/221) by [@dependabot[bot]](https://github.com/apps/dependabot).
 * ⬆ Bump smol-toml from 1.6.1 to 1.9.0. PR [#218](https://github.com/tiangolo/library-skills/pull/218) by [@dependabot[bot]](https://github.com/apps/dependabot).
 * ⬆ Bump certifi from 2026.4.22 to 2026.10.18. PR [#226](https://github.com/tiangolo/library-skills/pull/226) by [@dependabot[bot]](https://github.com/apps/dependabot).
 * ⬆ Bump the github-actions group across 1 directory with 3 updates. PR [#257](https://github.com/tiangolo/library-skills/pull/257) by [@dependabot[bot]](https://github.com/apps/dependabot).
