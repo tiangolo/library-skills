@@ -2,6 +2,39 @@
 
 ## Latest Changes
 
+### Internal
+
+* ⬆ Bump the github-actions group across 1 directory with 3 updates. PR [#257](https://github.com/tiangolo/library-skills/pull/257) by [@dependabot[bot]](https://github.com/apps/dependabot).
+* ⬆ Bump rich-toolkit from 0.20.3 to 0.20.5. PR [#215](https://github.com/tiangolo/library-skills/pull/215) by [@dependabot[bot]](https://github.com/apps/dependabot).
+* ⬆ Bump cairosvg from 2.9.0 to 2.9.1. PR [#223](https://github.com/tiangolo/library-skills/pull/223) by [@dependabot[bot]](https://github.com/apps/dependabot).
+* ⬆ Bump pillow from 12.2.0 to 13.0.0. PR [#237](https://github.com/tiangolo/library-skills/pull/237) by [@dependabot[bot]](https://github.com/apps/dependabot).
+* 🔒 Generate attestations for PyPI releases. PR [#256](https://github.com/tiangolo/library-skills/pull/256) by [@tiangolo](https://github.com/tiangolo).
+
+## 0.0.23 (2026-12-24)
+
+### Fixes
+
+* 🐛 Fix virtual environment discovery to match PEP 832. PR [#254](https://github.com/tiangolo/library-skills/pull/254) by [@tiangolo](https://github.com/tiangolo).
+
+### Internal
+
+* 🔨 Get rid of `pull_request_target` trigger in GH workflows. PR [#249](https://github.com/tiangolo/library-skills/pull/249) by [@YuriiMotov](https://github.com/YuriiMotov).
+
+## 0.0.22 (2026-12-14)
+
+### Features
+
+* ✨ Add recursive package includes for library skills. PR [#250](https://github.com/tiangolo/library-skills/pull/250) by [@tiangolo](https://github.com/tiangolo).
+
+### Internal
+
+* ⬆️ Bump ty to 1.1.0 and resolve typing issue. PR [#248](https://github.com/tiangolo/library-skills/pull/248) by [@YuriiMotov](https://github.com/YuriiMotov).
+* 🔧 Publish coverage reports with Artifact Viewer. PR [#247](https://github.com/tiangolo/library-skills/pull/247) by [@tiangolo](https://github.com/tiangolo).
+* 🔒️ Generate GH actions workflow lockfile and bump Zizmor. PR [#239](https://github.com/tiangolo/library-skills/pull/239) by [@YuriiMotov](https://github.com/YuriiMotov).
+* 👷 Limit the full test matrix to Python 3.15. PR [#238](https://github.com/tiangolo/library-skills/pull/238) by [@tiangolo](https://github.com/tiangolo).
+
+## 0.0.21 (2026-11-13)
+
 ### Breaking Changes
 
 * 💥 Drop support for Python 3.10. PR [#235](https://github.com/tiangolo/library-skills/pull/235) by [@tiangolo](https://github.com/tiangolo).

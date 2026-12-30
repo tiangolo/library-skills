@@ -1,4 +1,5 @@
 import os
+import re
 from pathlib import Path
 
 from .workspace import find_node_workspace, find_uv_workspace
@@ -24,23 +25,14 @@ def find_project_root(cwd: Path) -> Path | None:
     return None
 
 
-def find_venv(cwd: Path | None = None) -> Path | None:
-    """Find the target Python environment.
-
-    The CLI can run from an isolated tool environment (for example via uvx), so
-    prefer project-local environment signals before accepting an active shell env.
-
-    Resolution order:
-    1. UV_PROJECT_ENVIRONMENT env var
-    2. Nearest project .venv
-    3. VIRTUAL_ENV if it appears to belong to the project/user cwd
-    4. CONDA_PREFIX env var
-    """
+def find_venv(
+    cwd: Path | None = None, *, warnings: list[str] | None = None
+) -> Path | None:
+    """Find the project's Python environment, respecting uv workspace selection."""
     cwd = cwd or Path.cwd()
     workspace = find_uv_workspace(cwd)
     project_root = find_project_root(cwd) or cwd
 
-    # 1. UV_PROJECT_ENVIRONMENT
     uv_proj_env = os.environ.get("UV_PROJECT_ENVIRONMENT")
     if uv_proj_env:
         path = Path(uv_proj_env)
@@ -49,26 +41,21 @@ def find_venv(cwd: Path | None = None) -> Path | None:
         if (path / "pyvenv.cfg").is_file():
             return path
 
-    # 2. Nearest project .venv directory or PEP 832 redirect file
     if workspace is not None:
-        venv = _venv_from_dot_venv(workspace.root)
-        if venv is not None:
-            return venv
-        return None
+        return _venv_from_dot_venv(workspace.root, warnings)
 
-    for directory in [cwd, *cwd.parents]:
-        venv = _venv_from_dot_venv(directory)
-        if venv is not None:
-            return venv
-
-    # 3. VIRTUAL_ENV, but avoid uvx/tool environments outside the project tree
+    # Prefer an active project environment, excluding isolated tools like uvx.
     virtual_env = os.environ.get("VIRTUAL_ENV")
     if virtual_env:
         path = Path(virtual_env)
         if (path / "pyvenv.cfg").is_file() and _is_relative_to(path, project_root):
             return path
 
-    # 4. CONDA_PREFIX
+    for directory in [cwd, *cwd.parents]:
+        venv = _venv_from_dot_venv(directory, warnings)
+        if venv is not None:
+            return venv
+
     conda_prefix = os.environ.get("CONDA_PREFIX")
     if conda_prefix:
         path = Path(conda_prefix)
@@ -118,29 +105,32 @@ def _is_relative_to(path: Path, parent: Path) -> bool:
     return True
 
 
-def _venv_from_dot_venv(project_root: Path) -> Path | None:
+def _venv_from_dot_venv(
+    project_root: Path, warnings: list[str] | None = None
+) -> Path | None:
     dot_venv = project_root / ".venv"
     if dot_venv.is_dir():
-        if (dot_venv / "pyvenv.cfg").is_file():
-            return dot_venv
+        venv = dot_venv
+    elif dot_venv.is_file():
+        venv = _read_venv_redirect_file(dot_venv)
+    else:
         return None
-    if dot_venv.is_file():
-        return _read_venv_redirect_file(dot_venv)
+    if venv is not None and (venv / "pyvenv.cfg").is_file():
+        return venv
+    if warnings is not None:
+        warnings.append(
+            f"{dot_venv}: expected a virtual environment or a single UTF-8 path to one"
+        )
     return None
 
 
 def _read_venv_redirect_file(path: Path) -> Path | None:
+    """Read a PEP 832 redirect without normalizing line endings or whitespace."""
     try:
-        content = path.read_text(encoding="utf-8")
-    except OSError:
+        content = path.read_bytes().decode("utf-8")
+        match = re.fullmatch(r"([^\r\n\0]+)(?:\r?\n)?", content)
+        if not match or content.startswith("\ufeff"):
+            return None
+        return (path.resolve(strict=True).parent / match[1]).resolve(strict=True)
+    except (OSError, UnicodeDecodeError, RuntimeError):
         return None
-    redirect = content.splitlines()[0] if content.splitlines() else ""
-    if not redirect:
-        return None
-    venv = Path(redirect)
-    if not venv.is_absolute():
-        venv = path.parent / venv
-    venv = venv.resolve()
-    if (venv / "pyvenv.cfg").is_file():
-        return venv
-    return None

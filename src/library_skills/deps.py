@@ -75,7 +75,7 @@ def get_node_top_level_deps(project_root: Path) -> set[str] | None:
 
 
 def get_node_top_level_deps_from_files(
-    package_json_files: list[Path],
+    package_json_files: list[Path], *, normalize: bool = True
 ) -> set[str] | None:
     """Parse one or more package.json files to get top-level dependencies."""
     if not package_json_files:
@@ -92,6 +92,8 @@ def get_node_top_level_deps_from_files(
         found = True
         _extract_node_top_level_deps(data, deps)
 
+    if normalize:
+        deps = {_normalize_package_name(name) for name in deps}
     return deps if found else None
 
 
@@ -118,7 +120,7 @@ def _extract_node_top_level_deps(data: dict[str, object], deps: set[str]) -> Non
         if isinstance(dependencies, dict):
             for package_name in dependencies:
                 if isinstance(package_name, str):
-                    deps.add(_normalize_package_name(package_name))
+                    deps.add(package_name)
 
 
 def get_top_level_deps(project_root: Path) -> set[str] | None:
@@ -142,10 +144,10 @@ def get_workspace_top_level_deps(pyprojects: list[Path]) -> set[str] | None:
 
 
 def get_node_workspace_top_level_deps(
-    package_json_files: list[Path],
+    package_json_files: list[Path], *, normalize: bool = True
 ) -> set[str] | None:
     """Parse Node dependency metadata for selected npm/Bun workspace files."""
-    return get_node_top_level_deps_from_files(package_json_files)
+    return get_node_top_level_deps_from_files(package_json_files, normalize=normalize)
 
 
 def _extract_deps_from_specs(dep_specs: Sequence[object], deps: set[str]) -> None:
