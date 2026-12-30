@@ -2,6 +2,57 @@
 
 ## Latest Changes
 
+### Upgrades
+
+* ⬆ Bump csv-parse from 6.2.1 to 7.0.3. PR [#219](https://github.com/tiangolo/library-skills/pull/219) by [@dependabot[bot]](https://github.com/apps/dependabot).
+
+### Internal
+
+* ⬆ Bump smol-toml from 1.6.1 to 1.9.0. PR [#218](https://github.com/tiangolo/library-skills/pull/218) by [@dependabot[bot]](https://github.com/apps/dependabot).
+* ⬆ Bump certifi from 2026.4.22 to 2026.10.18. PR [#226](https://github.com/tiangolo/library-skills/pull/226) by [@dependabot[bot]](https://github.com/apps/dependabot).
+* ⬆ Bump the github-actions group across 1 directory with 3 updates. PR [#257](https://github.com/tiangolo/library-skills/pull/257) by [@dependabot[bot]](https://github.com/apps/dependabot).
+* ⬆ Bump rich-toolkit from 0.20.3 to 0.20.5. PR [#215](https://github.com/tiangolo/library-skills/pull/215) by [@dependabot[bot]](https://github.com/apps/dependabot).
+* ⬆ Bump cairosvg from 2.9.0 to 2.9.1. PR [#223](https://github.com/tiangolo/library-skills/pull/223) by [@dependabot[bot]](https://github.com/apps/dependabot).
+* ⬆ Bump pillow from 12.2.0 to 13.0.0. PR [#237](https://github.com/tiangolo/library-skills/pull/237) by [@dependabot[bot]](https://github.com/apps/dependabot).
+* 🔒 Generate attestations for PyPI releases. PR [#256](https://github.com/tiangolo/library-skills/pull/256) by [@tiangolo](https://github.com/tiangolo).
+
+## 0.0.23 (2026-12-24)
+
+### Fixes
+
+* 🐛 Fix virtual environment discovery to match PEP 832. PR [#254](https://github.com/tiangolo/library-skills/pull/254) by [@tiangolo](https://github.com/tiangolo).
+
+### Internal
+
+* 🔨 Get rid of `pull_request_target` trigger in GH workflows. PR [#249](https://github.com/tiangolo/library-skills/pull/249) by [@YuriiMotov](https://github.com/YuriiMotov).
+
+## 0.0.22 (2026-12-14)
+
+### Features
+
+* ✨ Add recursive package includes for library skills. PR [#250](https://github.com/tiangolo/library-skills/pull/250) by [@tiangolo](https://github.com/tiangolo).
+
+### Internal
+
+* ⬆️ Bump ty to 1.1.0 and resolve typing issue. PR [#248](https://github.com/tiangolo/library-skills/pull/248) by [@YuriiMotov](https://github.com/YuriiMotov).
+* 🔧 Publish coverage reports with Artifact Viewer. PR [#247](https://github.com/tiangolo/library-skills/pull/247) by [@tiangolo](https://github.com/tiangolo).
+* 🔒️ Generate GH actions workflow lockfile and bump Zizmor. PR [#239](https://github.com/tiangolo/library-skills/pull/239) by [@YuriiMotov](https://github.com/YuriiMotov).
+* 👷 Limit the full test matrix to Python 3.15. PR [#238](https://github.com/tiangolo/library-skills/pull/238) by [@tiangolo](https://github.com/tiangolo).
+
+## 0.0.21 (2026-11-13)
+
+### Breaking Changes
+
+* 💥 Drop support for Python 3.10. PR [#235](https://github.com/tiangolo/library-skills/pull/235) by [@tiangolo](https://github.com/tiangolo).
+
+## 0.0.20 (2026-11-10)
+
+### Upgrades
+
+* ⬆️ Add support for Python 3.15 and 3.15t. PR [#232](https://github.com/tiangolo/library-skills/pull/232) by [@tiangolo](https://github.com/tiangolo).
+* ⬆️ Use latest-known uv and upgrade GitHub Actions. PR [#228](https://github.com/tiangolo/library-skills/pull/228) by [@dependabot[bot]](https://github.com/apps/dependabot).
+* ⬆️ Bump Typer min version to `0.26.1`. PR [#207](https://github.com/tiangolo/library-skills/pull/207) by [@YuriiMotov](https://github.com/YuriiMotov).
+
 ### Docs
 
 * 🐛 Use buttons for Termynal controls. PR [#188](https://github.com/tiangolo/library-skills/pull/188) by [@tiangolo](https://github.com/tiangolo).
@@ -10,6 +61,23 @@
 
 ### Internal
 
+* ⬆ Bump the github-actions group across 1 directory with 9 updates. PR [#222](https://github.com/tiangolo/library-skills/pull/222) by [@dependabot[bot]](https://github.com/apps/dependabot).
+* ⬆ Bump pyjwt from 2.13.0 to 2.15.0. PR [#214](https://github.com/tiangolo/library-skills/pull/214) by [@dependabot[bot]](https://github.com/apps/dependabot).
+* ⬆️ Bump setup-uv action to 10.0.1. PR [#206](https://github.com/tiangolo/library-skills/pull/206) by [@YuriiMotov](https://github.com/YuriiMotov).
+* 👷 Add GH workflow to bump pre-commit hook versions. PR [#161](https://github.com/tiangolo/library-skills/pull/161) by [@YuriiMotov](https://github.com/YuriiMotov).
+* 🔧 Set Dependabot schedule interval to "monthly". PR [#162](https://github.com/tiangolo/library-skills/pull/162) by [@YuriiMotov](https://github.com/YuriiMotov).
+* 👷 Migrate automatic labels to Latest Changes. PR [#205](https://github.com/tiangolo/library-skills/pull/205) by [@tiangolo](https://github.com/tiangolo).
+* 👷 Remove legacy label check. PR [#203](https://github.com/tiangolo/library-skills/pull/203) by [@tiangolo](https://github.com/tiangolo).
+* 🔧 Set Dependabot schedule interval to "monthly". PR [#201](https://github.com/tiangolo/library-skills/pull/201) by [@tiangolo](https://github.com/tiangolo).
+* ⬆ Bump rich-toolkit from 0.20.1 to 0.20.3. PR [#183](https://github.com/tiangolo/library-skills/pull/183) by [@dependabot[bot]](https://github.com/apps/dependabot).
+* ⬆ Bump cryptography from 48.0.1 to 50.0.0. PR [#189](https://github.com/tiangolo/library-skills/pull/189) by [@dependabot[bot]](https://github.com/apps/dependabot).
+* ⬆ Bump pymdown-extensions from 10.21.3 to 11.0.1. PR [#196](https://github.com/tiangolo/library-skills/pull/196) by [@dependabot[bot]](https://github.com/apps/dependabot).
+* ⬆ Bump the github-actions group across 1 directory with 7 updates. PR [#193](https://github.com/tiangolo/library-skills/pull/193) by [@dependabot[bot]](https://github.com/apps/dependabot).
+* 👷 Use GitHub CLI for Git authentication. PR [#200](https://github.com/tiangolo/library-skills/pull/200) by [@tiangolo](https://github.com/tiangolo).
+* ✨ Use PR Submit for automated PRs. PR [#198](https://github.com/tiangolo/library-skills/pull/198) by [@tiangolo](https://github.com/tiangolo).
+* 👷 Use PR Push commit identity. PR [#197](https://github.com/tiangolo/library-skills/pull/197) by [@tiangolo](https://github.com/tiangolo).
+* 👷 Use PR Push for pre-commit. PR [#194](https://github.com/tiangolo/library-skills/pull/194) by [@tiangolo](https://github.com/tiangolo).
+* 👷 Remove Zensical docs cache. PR [#192](https://github.com/tiangolo/library-skills/pull/192) by [@tiangolo](https://github.com/tiangolo).
 * 🔥 Remove the old Latest Changes workflow. PR [#190](https://github.com/tiangolo/library-skills/pull/190) by [@tiangolo](https://github.com/tiangolo).
 * ⬆️ Upgrade latest-changes to 0.7.1. PR [#184](https://github.com/tiangolo/library-skills/pull/184) by [@tiangolo](https://github.com/tiangolo).
 * 👷 Fix zizmor checkout version comment. PR [#181](https://github.com/tiangolo/library-skills/pull/181) by [@tiangolo](https://github.com/tiangolo).
