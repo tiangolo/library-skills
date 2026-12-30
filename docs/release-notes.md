@@ -8,6 +8,7 @@
 
 ### Internal
 
+* ⬆ Bump vitest from 4.1.8 to 4.1.11. PR [#211](https://github.com/tiangolo/library-skills/pull/211) by [@dependabot[bot]](https://github.com/apps/dependabot).
 * ⬆ Bump postcss from 8.5.15 to 8.5.26. PR [#191](https://github.com/tiangolo/library-skills/pull/191) by [@dependabot[bot]](https://github.com/apps/dependabot).
 * ⬆ Bump source-map-js from 1.2.1 to 1.2.2. PR [#221](https://github.com/tiangolo/library-skills/pull/221) by [@dependabot[bot]](https://github.com/apps/dependabot).
 * ⬆ Bump smol-toml from 1.6.1 to 1.9.0. PR [#218](https://github.com/tiangolo/library-skills/pull/218) by [@dependabot[bot]](https://github.com/apps/dependabot).
