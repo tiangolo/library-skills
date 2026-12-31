@@ -11,14 +11,13 @@ export default defineConfig([
     ],
     outDir: "ts/dist",
     format: ["esm"],
-    dts: true,
+    onSuccess: "tsc --emitDeclarationOnly --outDir ts/dist --declarationMap false",
     clean: true,
   },
   {
     entry: ["ts/src/cli.ts"],
     outDir: "ts/dist",
     format: ["esm"],
-    dts: true,
     clean: false,
   },
 ]);
