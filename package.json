@@ -1,6 +1,6 @@
 {
   "name": "library-skills",
-  "version": "0.0.19",
+  "version": "0.0.23",
   "description": "Library Skills, AI Agents using libraries, as intended, always up to date.",
   "type": "module",
   "exports": {
@@ -32,16 +32,16 @@
   },
   "license": "MIT",
   "devDependencies": {
-    "@types/node": "^25.6.0",
-    "@vitest/coverage-v8": "^4.1.5",
-    "tsup": "^8.4.0",
-    "typescript": "^6.0.3",
-    "vitest": "^4.1.5"
+    "@types/node": "^26.6.6",
+    "@vitest/coverage-v8": "^5.1.1",
+    "tsup": "^9.0.0",
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.1"
   },
   "dependencies": {
     "@inquirer/checkbox": "^5.1.4",
     "commander": "^15.0.0",
-    "csv-parse": "^6.2.1",
+    "csv-parse": "^7.0.3",
     "smol-toml": "^1.6.1",
     "yaml": "^2.4.2"
   },
