@@ -5,9 +5,8 @@ import pytest
 
 import library_skills.scanner as scanner
 from library_skills.scanner import (
-    _is_relative_to,
     _read_editable_source_root,
-    _scan_editable_direct_url,
+    _scan_editable_skills,
     scan_node_packages,
     scan_python_distributions,
 )
@@ -251,6 +250,12 @@ def test_scan_python_distributions_does_not_claim_nested_site_packages_skills(
     source_root = tmp_path / "source"
     site_packages = source_root / ".venv" / "lib" / "python3.12" / "site-packages"
     dependency_skill = write_skill(site_packages / "fastapi", "fastapi")
+    # An editable source can point back into its own venv via a symlink.
+    agents = source_root / "app" / ".agents"
+    (agents / "skills").mkdir(parents=True)
+    (agents / "skills" / "fastapi").symlink_to(
+        dependency_skill.parent, target_is_directory=True
+    )
     editable_dist_info = write_dist_info(site_packages, "aaa-editable-pkg")
     editable_dist_info.joinpath("direct_url.json").write_text(
         json.dumps({"url": source_root.as_uri(), "dir_info": {"editable": True}}),
@@ -267,6 +272,65 @@ def test_scan_python_distributions_does_not_claim_nested_site_packages_skills(
     assert result.warnings == []
     assert [skill.name for skill in result.skills] == ["fastapi"]
     assert result.skills[0].package_name == "fastapi"
+
+
+@pytest.mark.parametrize("record_skill", [True, False])
+def test_editable_package_includes(tmp_path, record_skill):
+    source = tmp_path / "wrapper"
+    site = source / ".venv" / "site-packages"
+    skill = write_skill(site / "wrapper", "wrapper")
+    records = [skill.relative_to(site).as_posix()] if record_skill else []
+    dist = write_dist_info(site, "wrapper", record_paths=records)
+    (dist / "direct_url.json").write_text(
+        json.dumps({"url": source.as_uri(), "dir_info": {"editable": True}})
+    )
+    member = source / "packages" / "other"
+    owned = source / "src" / "wrapper"
+    for package in [owned, member, site / "other"]:
+        config = package / ".agents" / "library-skills.json"
+        config.parent.mkdir(parents=True)
+        config.write_text(json.dumps({"include": [package.name]}))
+    # A config linked from the checkout can belong to an installed dependency.
+    (source / ".agents").mkdir()
+    (source / ".agents" / "library-skills.json").symlink_to(
+        site / "other" / ".agents" / "library-skills.json"
+    )
+    (member / "pyproject.toml").touch()
+    write_skill(member, "member-skill")
+
+    result = scan_python_distributions(site)
+
+    assert "member-skill" not in [skill.name for skill in result.skills]
+    assert result.warnings == []
+    assert result.config_paths["wrapper"] == {owned / ".agents" / "library-skills.json"}
+
+
+@pytest.mark.parametrize(
+    ("content", "expected", "message"),
+    [
+        ("{}", set(), None),
+        ('{"include":[]}', set(), None),
+        ('{"future-key":1}', set(), None),
+        ('{"include":[" demo ", "demo"], "future-key":1}', {"demo"}, None),
+        ("{", set(), "could not read config"),
+        ("[]", set(), "expected a JSON object"),
+        ('{"include":"demo"}', set(), "list of package names"),
+        ('{"include":["demo", 1]}', set(), "list of package names"),
+        ('{"include":[" "]}', set(), "list of package names"),
+    ],
+)
+def test_package_config_validation(tmp_path, content, expected, message):
+    config = tmp_path / "library-skills.json"
+    config.write_text(content)
+    warnings = []
+
+    assert scanner._read_package_includes(config, warnings) == expected
+    if message:
+        (warning,) = warnings
+        assert str(config) in warning
+        assert message in warning
+    else:
+        assert warnings == []
 
 
 def test_scan_python_distributions_warns_when_site_packages_is_missing(tmp_path):
@@ -420,10 +484,6 @@ def test_read_editable_source_root_rejects_invalid_direct_url_payloads(
     assert _read_editable_source_root(dist_info) is None
 
 
-def test_is_relative_to_returns_false_for_unrelated_paths(tmp_path):
-    assert _is_relative_to(tmp_path / "one", tmp_path / "two") is False
-
-
 def test_scan_editable_direct_url_skips_symlinked_skills_outside_source_root(
     tmp_path,
 ):
@@ -446,18 +506,14 @@ def test_scan_editable_direct_url_skips_symlinked_skills_outside_source_root(
     assert result.warnings == []
 
 
-def test_scan_editable_direct_url_skips_seen_skill_dirs(tmp_path):
-    dist_info = tmp_path / "editable-1.0.0.dist-info"
+def test_scan_editable_skills_skips_seen_skill_dirs(tmp_path):
     source_root = tmp_path / "source"
     skill_md = write_skill(source_root / "demo_pkg", "editable-skill")
-    dist_info.mkdir()
-    dist_info.joinpath("direct_url.json").write_text(
-        json.dumps({"url": source_root.as_uri(), "dir_info": {"editable": True}}),
-        encoding="utf-8",
-    )
 
-    result = _scan_editable_direct_url(
-        dist_info=dist_info,
+    result = _scan_editable_skills(
+        source_root=source_root,
+        agents_dirs=[skill_md.parents[2]],
+        site_packages=tmp_path / "site-packages",
         package_name="editable-pkg",
         package_version="1.0.0",
         seen_skill_dirs={skill_md.parent},
