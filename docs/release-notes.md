@@ -8,6 +8,7 @@
 
 ### Internal
 
+* ⬆ Bump the python-packages group across 1 directory with 8 updates. PR [#174](https://github.com/tiangolo/library-skills/pull/174) by [@dependabot[bot]](https://github.com/apps/dependabot).
 * ⬆ Bump urllib3 from 2.7.0 to 2.8.0. PR [#217](https://github.com/tiangolo/library-skills/pull/217) by [@dependabot[bot]](https://github.com/apps/dependabot).
 * ⬆ Bump anyio from 4.13.0 to 4.14.2. PR [#213](https://github.com/tiangolo/library-skills/pull/213) by [@dependabot[bot]](https://github.com/apps/dependabot).
 * ⬆ Bump the npm-packages group across 1 directory with 5 updates. PR [#227](https://github.com/tiangolo/library-skills/pull/227) by [@dependabot[bot]](https://github.com/apps/dependabot).
