@@ -6,6 +6,10 @@
 
 * ⬆ Bump csv-parse from 6.2.1 to 7.0.3. PR [#219](https://github.com/tiangolo/library-skills/pull/219) by [@dependabot[bot]](https://github.com/apps/dependabot).
 
+### Docs
+
+* 📝 Link to the shared contributing guidelines. PR [#258](https://github.com/tiangolo/library-skills/pull/258) by [@tiangolo](https://github.com/tiangolo).
+
 ### Internal
 
 * ⬆ Bump the python-packages group across 1 directory with 8 updates. PR [#174](https://github.com/tiangolo/library-skills/pull/174) by [@dependabot[bot]](https://github.com/apps/dependabot).
