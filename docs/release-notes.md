@@ -12,6 +12,7 @@
 
 ### Internal
 
+* ⬆ Bump yaml from 2.9.0 to 2.9.1. PR [#261](https://github.com/tiangolo/library-skills/pull/261) by [@dependabot[bot]](https://github.com/apps/dependabot).
 * ⬆ Bump the npm-packages group with 4 updates. PR [#260](https://github.com/tiangolo/library-skills/pull/260) by [@dependabot[bot]](https://github.com/apps/dependabot).
 * ⬆ Bump rich-toolkit from 0.20.5 to 0.20.6. PR [#263](https://github.com/tiangolo/library-skills/pull/263) by [@dependabot[bot]](https://github.com/apps/dependabot).
 * ⬆ Bump the python-packages group across 1 directory with 8 updates. PR [#174](https://github.com/tiangolo/library-skills/pull/174) by [@dependabot[bot]](https://github.com/apps/dependabot).
