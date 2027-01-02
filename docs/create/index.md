@@ -36,6 +36,27 @@ When installed, the skill would end up located in a directory like:
 node_modules/@tanstack/react-router/.agents/skills/tanstack-router/SKILL.md
 ```
 
+## In Conan 2
+
+Put `.agents/skills/<name>/SKILL.md` and its supporting files next to
+`conanfile.py`. Include the directory in the **recipe export**, not in
+`exports_sources` or the binary package:
+
+```python
+from conan import ConanFile
+
+
+class Example(ConanFile):
+    name = "example"
+    version = "1.0"
+    exports = ".agents/skills/*"
+```
+
+If you already implement `export()`, copy the same tree into
+`self.export_folder`, preserving `.agents/skills/`. Run `conan export .`
+to populate the local cache. No binary build is needed. Only export skills
+you authored, not links installed from other packages.
+
 ## Include skills from another package
 
 A package can offer skills from other installed packages, even if it has no skills of its own. For example, `pydantic-ai` could bundle this `.agents/library-skills.json` to offer skills from `pydantic-ai-slim`.

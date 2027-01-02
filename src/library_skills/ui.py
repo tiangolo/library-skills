@@ -74,6 +74,10 @@ def print_warning(message: str, *, console: Console | None = None) -> None:
     _console(console).print(f"{_badge('warning', 'Warning:')} {message}")
 
 
+def print_error(message: str, *, console: Console | None = None) -> None:
+    _console(console).print(f"{_badge('warning', 'Error:')} {message}")
+
+
 def print_hint(message: str, *, console: Console | None = None) -> None:
     _console(console).print(f"{_badge('hint', 'Tip:')} {message}")
 

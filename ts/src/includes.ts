@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { normalizePackageName, type PackageScan, type Skill } from "./scanner.js";
 
-type Ecosystem = "python" | "npm";
+type Ecosystem = "python" | "npm" | "conan";
 
 interface Package {
 	name: string;

@@ -2,7 +2,7 @@ import csv
 import json
 import os
 import re
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field, replace
 from email.parser import Parser
 from pathlib import Path, PurePosixPath
@@ -22,6 +22,7 @@ class Skill:
     package_name: str
     skill_dir: Path
     package_version: str = ""
+    conan_ref: str | None = None
 
 
 @dataclass
@@ -167,6 +168,37 @@ def scan_node_packages(node_modules: Path) -> ScanResult:
                 result.warnings.append(warning)
 
     return result
+
+
+def scan_conan_exports(exports: Iterable[tuple[str, Path]]) -> ScanResult:
+    """Scan Conan recipe export directories for bundled skills.
+
+    Each entry is an exact Conan reference and its recipe export directory.
+    """
+    result = ScanResult()
+    for ref, export_dir in exports:
+        name, version = _split_conan_ref(ref)
+        skills_dir = export_dir / ".agents" / "skills"
+        if not skills_dir.is_dir():
+            continue
+        for skill_md in sorted(skills_dir.glob("*/SKILL.md")):
+            skill, warning = _load_skill(
+                skill_dir=skill_md.parent.resolve(),
+                skill_md=skill_md.resolve(),
+                package_name=name,
+                package_version=version,
+            )
+            if skill:
+                result.skills.append(replace(skill, conan_ref=ref))
+            elif warning:
+                result.warnings.append(warning)
+    return result
+
+
+def _split_conan_ref(ref: str) -> tuple[str, str]:
+    base = ref.split("#", 1)[0].split("@", 1)[0]
+    name, _, version = base.partition("/")
+    return name, version
 
 
 def _iter_node_package_roots(node_modules: Path) -> list[Path]:

@@ -80,6 +80,14 @@ class PackageTree:
                 self.preferred.setdefault(skill.skill_dir, skill)
                 self.skill_roots[skill.skill_dir].update(self.roots[owner])
 
+    def add_direct(self, skills: Iterable[Skill], ecosystem: str) -> None:
+        """Attach skills that come from outside the dependency graph."""
+        for skill in skills:
+            owner = Package(skill.package_name, ecosystem)
+            self.owners[skill] = owner
+            self.roots[owner].add(owner.name)
+            self.skill_roots[skill.skill_dir].add(owner.name)
+
     def unique_skills(self, skills: Iterable[Skill]) -> list[Skill]:
         unique: dict[Path, Skill] = {}
         for skill in skills:

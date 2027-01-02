@@ -1,3 +1,5 @@
+import json
+import os
 from pathlib import Path
 
 import pytest
@@ -381,3 +383,34 @@ def test_install_tool_skill_refuses_invalid_marker(tmp_path):
     assert status.status == "tool skill: invalid marker"
     with pytest.raises(ToolSkillError, match="Cannot overwrite"):
         install_tool_skill(target_dir)
+
+
+def test_conan_links_record_prune_and_reject_invalid_records(tmp_path):
+    project = tmp_path / "project"
+    target = tmp_path / "export" / "skill"
+    target.mkdir(parents=True)
+    link = project / ".agents" / "skills" / "skill"
+    link.parent.mkdir(parents=True)
+    link.symlink_to(os.path.relpath(target, link.parent), target_is_directory=True)
+
+    links = installer.ConanLinks.load(project)
+    links.record(link)
+    links.save()
+
+    record = project / ".agents" / ".library-skills-conan.json"
+    assert json.loads(record.read_text(encoding="utf-8")) == {
+        ".agents/skills/skill": os.path.abspath(target)
+    }
+    assert installer.ConanLinks.load(project).owns(link)
+
+    link.unlink()
+    installer.ConanLinks.load(project).save()
+    assert not record.exists()
+
+    record.write_text("[1, 2]", encoding="utf-8")
+    with pytest.raises(installer.ConanLinkError, match="Invalid Conan link record"):
+        installer.ConanLinks.load(project)
+
+    record.write_text("{", encoding="utf-8")
+    with pytest.raises(installer.ConanLinkError, match="Cannot read"):
+        installer.ConanLinks.load(project)

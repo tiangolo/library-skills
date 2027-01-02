@@ -16,7 +16,8 @@ import { dirname, join } from "node:path";
 import checkbox, { Separator } from "@inquirer/checkbox";
 import { pathToFileURL } from "node:url";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import { createProgram, main, testing as cliTesting } from "../src/cli.js";
+import { createProgram, buildConanArgs, main, testing as cliTesting } from "../src/cli.js";
+import { discover as discoverConan } from "../src/conan.js";
 import {
   getNodeTopLevelDeps,
   getNodeTopLevelDepsFromFiles,
@@ -58,6 +59,8 @@ import {
   testing as scannerTesting,
   type Skill,
 } from "../src/scanner.js";
+
+vi.mock("../src/conan.js", () => ({ discover: vi.fn(() => []) }));
 
 vi.mock("@inquirer/checkbox", async (importOriginal) => ({
   ...await importOriginal<typeof import("@inquirer/checkbox")>(),
@@ -1647,6 +1650,7 @@ test("CLI helpers filter skills and classify installed statuses", () => {
   writeSkill(join(target.path, "manual"), "manual", "Manual.");
 
   const statuses = cliTesting.installedStatuses({
+    preserved: new Set(),
     targets: [target],
     skills: [up, real, outdated, broken, newSkill],
   });
@@ -1848,6 +1852,7 @@ test("CLI install command covers interactive, copy, selected, and skipped instal
   expect(log).toHaveBeenCalledWith("No skills selected.");
 
   cliTesting.installSelected({
+    preserved: new Set(),
     skills: [
       makeSkill({
         name: "direct-skill",
@@ -1884,6 +1889,7 @@ test("CLI install command covers interactive, copy, selected, and skipped instal
 
   expect(() =>
     cliTesting.installSelected({
+      preserved: new Set(),
       skills: [makeSkill({ name: "missing-source", skillDir: join(project, "missing") })],
       targets: [{ name: "universal", path: join(project, "other-skills") }],
       projectRoot: project,
@@ -2829,3 +2835,147 @@ function lstatExists(path: string): boolean {
     return false;
   }
 }
+
+function writeConanProject(): { project: string; exportDir: string } {
+  const project = tempDir();
+  writeFileSync(join(project, "package.json"), "{}");
+  const exportDir = join(tempDir(), "export");
+  writeSkill(join(exportDir, ".agents", "skills", "conan-skill"), "conan-skill", "Conan skill.");
+  vi.mocked(discoverConan).mockReturnValue([["dep/1.0#abc", exportDir]]);
+  process.chdir(project);
+  return { project, exportDir };
+}
+
+test("Conan flags forward profiles, settings, options, and lockfile to Conan", () => {
+  expect(buildConanArgs({
+    conan: true,
+    conanProfileHost: ["h"],
+    conanProfileBuild: ["b"],
+    conanSettingHost: ["os=Linux"],
+    conanSettingBuild: ["arch=x86_64"],
+    conanOptionHost: ["dep:shared=True"],
+    conanOptionBuild: ["dep:fPIC=False"],
+    conanLockfile: "conan.lock",
+  })).toEqual([
+    "--profile:host=h",
+    "--profile:build=b",
+    "--settings:host=os=Linux",
+    "--settings:build=arch=x86_64",
+    "--options:host=dep:shared=True",
+    "--options:build=dep:fPIC=False",
+    "--lockfile=conan.lock",
+  ]);
+});
+
+test("Conan install records provenance and preserves the link when Conan is disabled", async () => {
+  const { project, exportDir } = writeConanProject();
+  mockConsole();
+  await main(["node", "library-skills", "install", "--conan", "--conan-root-ref", "root/1.0#abc",
+    "--conan-profile-host", "p", "--yes", "--skill", "conan-skill"]);
+  expect(discoverConan).toHaveBeenCalledWith(
+    expect.any(String),
+    expect.objectContaining({ rootRef: "root/1.0#abc", args: ["--profile:host=p"], includeAll: true }),
+  );
+  const link = join(project, ".agents", "skills", "conan-skill");
+  expect(readlinkSync(link)).toBeTruthy();
+  const provenance = JSON.parse(readFileSync(join(project, ".agents", ".library-skills-conan.json"), "utf8"));
+  expect(provenance).toEqual({ ".agents/skills/conan-skill": join(exportDir, ".agents", "skills", "conan-skill") });
+
+  rmSync(exportDir, { recursive: true, force: true });
+  vi.mocked(discoverConan).mockClear();
+  const previous = readlinkSync(link);
+  writeNodePackageSkill({ nodeModules: join(project, "node_modules"), packageName: "other", skillName: "conan-skill" });
+  await main(["node", "library-skills", "install", "--yes", "--all"]);
+  await main(["node", "library-skills", "--check"]);
+  await main(["node", "library-skills", "--yes"]);
+  expect(discoverConan).not.toHaveBeenCalled();
+  expect(readlinkSync(link)).toBe(previous);
+  expect(process.exitCode).toBeUndefined();
+});
+
+test("Conan sync repairs outdated links and updates provenance", async () => {
+  const { project, exportDir } = writeConanProject();
+  mockConsole();
+  await main(["node", "library-skills", "install", "--conan", "--yes", "--skill", "conan-skill"]);
+  const movedExport = join(tempDir(), "export");
+  writeSkill(join(movedExport, ".agents", "skills", "conan-skill"), "conan-skill", "Moved skill.");
+  vi.mocked(discoverConan).mockReturnValue([["dep/1.0#abc", movedExport]]);
+  await main(["node", "library-skills", "--conan", "--yes"]);
+  const provenance = JSON.parse(readFileSync(join(project, ".agents", ".library-skills-conan.json"), "utf8"));
+  expect(provenance).toEqual({ ".agents/skills/conan-skill": join(movedExport, ".agents", "skills", "conan-skill") });
+  expect(readFileSync(join(project, ".agents", "skills", "conan-skill", "SKILL.md"), "utf8")).toContain("Moved skill.");
+});
+
+test("Conan export warnings are reported without dropping valid skills", async () => {
+  const { project, exportDir } = writeConanProject();
+  writeRawSkill(join(exportDir, ".agents", "skills", "bad-skill"), "no frontmatter");
+  const { log, error } = mockConsole();
+  await main(["node", "library-skills", "install", "--conan", "--yes", "--skill", "conan-skill"]);
+  expect(lstatExists(join(project, ".agents", "skills", "conan-skill"))).toBe(true);
+  expect(JSON.stringify([log.mock.calls, error.mock.calls])).toContain("bad-skill");
+});
+
+test("Conan discovery failure exits without mutating the project", async () => {
+  const { project } = writeConanProject();
+  vi.mocked(discoverConan).mockImplementation(() => {
+    throw new Error("Conan 2 is required");
+  });
+  const { error } = mockConsole();
+  await main(["node", "library-skills", "install", "--conan", "--yes", "--skill", "conan-skill"]);
+  expect(error).toHaveBeenCalledWith("Conan discovery failed: Conan 2 is required");
+  expect(process.exitCode).toBe(1);
+  expect(existsSync(join(project, ".agents", "skills", "conan-skill"))).toBe(false);
+  expect(existsSync(join(project, ".agents", ".library-skills-conan.json"))).toBe(false);
+});
+
+test("malformed Conan provenance fails before any mutation", async () => {
+  const { project } = writeConanProject();
+  mkdirSync(join(project, ".agents"), { recursive: true });
+  const provenancePath = join(project, ".agents", ".library-skills-conan.json");
+  for (const contents of ["[]", "{bad", '{"a": 1}']) {
+    writeFileSync(provenancePath, contents);
+    const { error } = mockConsole();
+    await main(["node", "library-skills", "install", "--conan", "--yes", "--skill", "conan-skill"]);
+    expect(error).toHaveBeenCalledWith(expect.stringContaining(".library-skills-conan.json"));
+    expect(process.exitCode).toBe(1);
+    process.exitCode = undefined;
+  }
+  expect(existsSync(join(project, ".agents", "skills", "conan-skill"))).toBe(false);
+});
+
+test("removing a Conan link forgets its provenance", async () => {
+  const { project } = writeConanProject();
+  mockConsole();
+  await main(["node", "library-skills", "install", "--conan", "--yes", "--skill", "conan-skill"]);
+  await main(["node", "library-skills", "remove", "conan-skill", "--yes"]);
+  expect(lstatExists(join(project, ".agents", "skills", "conan-skill"))).toBe(true);
+  await main(["node", "library-skills", "remove", "--conan", "conan-skill", "--yes"]);
+  expect(lstatExists(join(project, ".agents", "skills", "conan-skill"))).toBe(false);
+  expect(existsSync(join(project, ".agents", ".library-skills-conan.json"))).toBe(false);
+});
+
+test("Conan settings are rejected without --conan before any mutation", async () => {
+  const { project } = writeConanProject();
+  const { error } = mockConsole();
+  vi.mocked(discoverConan).mockClear();
+  await main(["node", "library-skills", "install", "--conan-profile-host", "p", "--yes", "--skill", "conan-skill"]);
+  expect(error).toHaveBeenCalledWith("--conan-* options require --conan.");
+  expect(process.exitCode).toBe(1);
+  expect(discoverConan).not.toHaveBeenCalled();
+  expect(existsSync(join(project, ".agents", "skills", "conan-skill"))).toBe(false);
+});
+
+test("a Conan link retargeted away from its recorded target is not preserved", async () => {
+  const { project, exportDir } = writeConanProject();
+  mockConsole();
+  await main(["node", "library-skills", "install", "--conan", "--yes", "--skill", "conan-skill"]);
+  const link = join(project, ".agents", "skills", "conan-skill");
+  const other = join(tempDir(), "other-skill");
+  writeSkill(other, "conan-skill", "Other skill.");
+  rmSync(link);
+  symlinkSync(other, link, "dir");
+  expect(readlinkSync(link)).not.toBe(join(exportDir, ".agents", "skills", "conan-skill"));
+  process.exitCode = undefined;
+  await main(["node", "library-skills", "--yes"]);
+  expect(lstatExists(link)).toBe(false);
+});

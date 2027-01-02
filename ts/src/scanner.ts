@@ -25,6 +25,7 @@ export interface Skill {
 	packageName: string;
 	skillDir: string;
 	packageVersion: string;
+	conanRef?: string;
 }
 
 export interface ScanResult {
@@ -168,6 +169,26 @@ export function scanNodePackages(nodeModules: string): PackageScan {
 		}
 	}
 
+	return result;
+}
+
+export function scanConanExport(exportDir: string, ref: string): ScanResult {
+	const result: ScanResult = { skills: [], warnings: [] };
+	const packageName = ref.split("/")[0];
+	const packageVersion = ref.includes("/") ? ref.split("/")[1].split(/[@#]/)[0] : "";
+	for (const skillMd of findSkillMarkdownFiles(join(exportDir, ".agents"))) {
+		const [skill, warning] = loadSkill({
+			skillDir: realpathOrResolve(dirname(skillMd)),
+			skillMd: realpathOrResolve(skillMd),
+			packageName,
+			packageVersion,
+		});
+		if (skill) {
+			result.skills.push({ ...skill, conanRef: ref });
+		} else if (warning) {
+			result.warnings.push(warning);
+		}
+	}
 	return result;
 }
 

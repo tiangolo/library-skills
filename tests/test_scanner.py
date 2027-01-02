@@ -7,6 +7,8 @@ import library_skills.scanner as scanner
 from library_skills.scanner import (
     _read_editable_source_root,
     _scan_editable_skills,
+    _split_conan_ref,
+    scan_conan_exports,
     scan_node_packages,
     scan_python_distributions,
 )
@@ -542,3 +544,30 @@ def test_scan_editable_direct_url_reports_invalid_skill_warning(tmp_path):
     assert result.skills == []
     assert len(result.warnings) == 1
     assert "must match parent directory name" in result.warnings[0]
+
+
+def test_split_conan_ref_strips_revision_and_user_channel() -> None:
+    assert _split_conan_ref("demo/1.0#abc") == ("demo", "1.0")
+    assert _split_conan_ref("demo/1.0@user/channel") == ("demo", "1.0")
+    assert _split_conan_ref("demo/1.0@user/channel#abc") == ("demo", "1.0")
+
+
+def test_scan_conan_exports_skips_dirs_without_skills(tmp_path: Path) -> None:
+    export = tmp_path / "no_skills"
+    export.mkdir()
+    result = scan_conan_exports([("demo/1.0", export)])
+    assert result.skills == []
+    assert result.warnings == []
+
+
+def test_scan_conan_exports_warns_on_invalid_skill(tmp_path: Path) -> None:
+    export = tmp_path / "export"
+    skill_dir = export / ".agents" / "skills" / "broken"
+    skill_dir.mkdir(parents=True)
+    (skill_dir / "SKILL.md").write_text("no frontmatter here\n", encoding="utf-8")
+
+    result = scan_conan_exports([("demo/1.0", export)])
+
+    assert result.skills == []
+    assert len(result.warnings) == 1
+    assert "SKILL.md" in result.warnings[0]

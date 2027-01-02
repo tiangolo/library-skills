@@ -149,11 +149,49 @@ jobs:
           include-hidden-files: true
           overwrite: true
 
+  test-conan-integration:
+    permissions:
+      contents: read
+    needs: changes
+    if: >-
+      (github.event_name == 'pull_request' || github.event_name == 'push') &&
+      (needs.changes.outputs.python == 'true' || needs.changes.outputs.typescript == 'true')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7.1.0
+        with:
+          node-version: 24
+          cache: npm
+      - uses: astral-sh/setup-uv@v10.3.2
+      - run: npm ci
+      - run: npm run build
+      - run: uv sync --locked --python 3.13 --no-dev --group tests
+      - run: uv pip install 'conan==2.35.0'
+      - name: Test both CLIs with isolated Conan 2 exports
+        env:
+          LIBRARY_SKILLS_CONAN_INTEGRATION: "1"
+          COVERAGE_FILE: coverage/.coverage.conan
+        run: |
+          mkdir coverage
+          uv run --no-sync pytest tests/test_conan_integration.py
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: coverage-data-conan
+          path: coverage
+          include-hidden-files: true
+
   coverage-combine:
     permissions:
       contents: read
     needs:
       - test-python
+      - test-conan-integration
+    if: >-
+      !cancelled() && needs.test-python.result == 'success' &&
+      (needs.test-conan-integration.result == 'success' || needs.test-conan-integration.result == 'skipped')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7.0.1
@@ -210,6 +248,7 @@ jobs:
     if: always()
     needs:
       - coverage-combine
+      - test-conan-integration
       - test-python
       - test-typescript
     runs-on: ubuntu-latest
@@ -218,4 +257,4 @@ jobs:
         uses: re-actors/alls-green@v1.3.0
         with:
           jobs: ${{ toJSON(needs) }}
-          allowed-skips: coverage-combine,test-python,test-typescript
+          allowed-skips: coverage-combine,test-conan-integration,test-python,test-typescript
