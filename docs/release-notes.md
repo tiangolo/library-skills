@@ -12,6 +12,7 @@
 
 ### Internal
 
+* ⬆ Bump commander from 15.0.0 to 15.1.0. PR [#265](https://github.com/tiangolo/library-skills/pull/265) by [@dependabot[bot]](https://github.com/apps/dependabot).
 * ⬆ Bump smol-toml from 1.9.0 to 1.9.1. PR [#262](https://github.com/tiangolo/library-skills/pull/262) by [@dependabot[bot]](https://github.com/apps/dependabot).
 * ⬆ Bump yaml from 2.9.0 to 2.9.1. PR [#261](https://github.com/tiangolo/library-skills/pull/261) by [@dependabot[bot]](https://github.com/apps/dependabot).
 * ⬆ Bump the npm-packages group with 4 updates. PR [#260](https://github.com/tiangolo/library-skills/pull/260) by [@dependabot[bot]](https://github.com/apps/dependabot).
